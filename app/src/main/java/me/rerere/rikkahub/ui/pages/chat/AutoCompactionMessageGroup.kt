@@ -22,11 +22,14 @@ internal data class AutoCompactionMessageGroup(
     val id: Uuid = nodes.first().id
     val terminalNode: MessageNode = nodes.last()
 
-    val displayMessage: UIMessage = terminalNode.currentMessage.copy(
-        parts = nodes.flatMap { it.currentMessage.parts },
-        annotations = nodes.flatMap { it.currentMessage.annotations },
-        createdAt = nodes.first().currentMessage.createdAt,
-    )
+    val displayMessage: UIMessage by lazy(LazyThreadSafetyMode.NONE) {
+        if (nodes.size == 1) terminalNode.currentMessage
+        else terminalNode.currentMessage.copy(
+            parts = nodes.flatMap { it.currentMessage.parts },
+            annotations = nodes.flatMap { it.currentMessage.annotations },
+            createdAt = nodes.first().currentMessage.createdAt,
+        )
+    }
 }
 
 internal fun List<MessageNode>.groupAutomaticCompactionMessages(): List<AutoCompactionMessageGroup> {

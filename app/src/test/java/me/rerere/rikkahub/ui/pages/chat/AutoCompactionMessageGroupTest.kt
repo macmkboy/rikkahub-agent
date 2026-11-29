@@ -7,6 +7,7 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationCompaction
 import me.rerere.rikkahub.data.model.MessageNode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 import java.time.Instant
 import kotlin.uuid.Uuid
@@ -84,6 +85,18 @@ class AutoCompactionMessageGroupTest {
 
         assertEquals(1, groups.size)
         assertEquals(listOf(first.id, second.id, final.id), groups.single().nodes.map { it.id })
+    }
+
+    @Test
+    fun `single-node group reuses currentMessage instance`() {
+        val user = MessageNode(messages = listOf(UIMessage.user("hello")))
+        val assistant = MessageNode(messages = listOf(UIMessage.assistant("world")))
+
+        val groups = listOf(user, assistant).groupAutomaticCompactionMessages()
+
+        assertEquals(2, groups.size)
+        assertSame(user.currentMessage, groups[0].displayMessage)
+        assertSame(assistant.currentMessage, groups[1].displayMessage)
     }
 
     private fun presentationTool() = ContextCompactionPresentation.createTool(

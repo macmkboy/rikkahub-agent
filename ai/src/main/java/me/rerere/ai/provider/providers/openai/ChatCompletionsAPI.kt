@@ -412,7 +412,7 @@ class ChatCompletionsAPI(
                 else -> ReasoningReplayFormat.REASONING_CONTENT
             },
             supportInputModalities = params.model.inputModalities,
-        ).let {
+        ).let(::ensureRequestEndsWithUserTurn).let {
             if (openRouterCache) insertOpenRouterCacheControl(it) else it
         }
         return buildJsonObject {
@@ -1206,4 +1206,15 @@ internal enum class ReasoningReplayFormat {
 
     /** Mistral 的 content thinking 块 */
     MISTRAL_THINKING_CHUNK,
+}
+
+/** OpenAI-compatible endpoints (DeepSeek & proxies) reject a request whose final message is a plain assistant turn. Append a request-only user nudge; tool_calls/tool-result endings are left untouched. */
+internal fun ensureRequestEndsWithUserTurn(messages: JsonArray): JsonArray {
+    val last = messages.lastOrNull() as? JsonObject ?: return messages
+    val role = last["role"]?.jsonPrimitive?.contentOrNull
+    if (role != "assistant" || last["tool_calls"] != null) return messages
+    return JsonArray(messages + buildJsonObject {
+        put("role", "user")
+        put("content", "Continue.")
+    })
 }

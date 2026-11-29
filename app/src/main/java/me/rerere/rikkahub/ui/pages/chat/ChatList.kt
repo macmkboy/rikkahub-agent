@@ -234,7 +234,6 @@ private fun ChatListNormal(
     val scope = rememberCoroutineScope()
     val loadingState by rememberUpdatedState(loading)
     var isRecentScroll by remember { mutableStateOf(false) }
-    val conversationUpdated by rememberUpdatedState(conversation)
     val density = LocalDensity.current
     val activity = LocalContext.current as? me.rerere.rikkahub.RouteActivity
 
@@ -294,6 +293,7 @@ private fun ChatListNormal(
     val displayGroups = remember(conversation.messageNodes) {
         conversation.messageNodes.groupAutomaticCompactionMessages()
     }
+    val displayGroupsUpdated by rememberUpdatedState(displayGroups)
     val lastMessageNodeId = conversation.messageNodes.lastOrNull()?.id
 
     Box(
@@ -307,9 +307,7 @@ private fun ChatListNormal(
                     // println("is bottom = ${visibleItemsInfo.isAtBottom()}, scroll = ${state.isScrollInProgress}, can_scroll = ${state.canScrollForward}, loading = $loading")
                     if (!state.isScrollInProgress && loadingState) {
                         if (visibleItemsInfo.isAtBottom()) {
-                            val latestGroupIndex = conversationUpdated.messageNodes
-                                .groupAutomaticCompactionMessages()
-                                .lastIndex
+                            val latestGroupIndex = displayGroupsUpdated.lastIndex
                             state.requestScrollToItem(latestGroupIndex + 10)
                             // Log.i(TAG, "ChatList: scroll to $latestGroupIndex")
                         }
