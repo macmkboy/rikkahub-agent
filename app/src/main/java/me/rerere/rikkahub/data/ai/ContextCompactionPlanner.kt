@@ -463,7 +463,7 @@ internal object ContextCompactionPlanner {
         }
         is UIMessagePart.ToolResult -> buildString {
             appendLine("- Tool: ${part.toolName} (${part.toolCallId})")
-            appendLine("  Input: ${part.arguments.take(300)}")
+            appendLine("  Input: ${part.arguments.toString().take(300)}")
             appendLine("  Result: ${part.content}")
         }.trim()
         else -> null
