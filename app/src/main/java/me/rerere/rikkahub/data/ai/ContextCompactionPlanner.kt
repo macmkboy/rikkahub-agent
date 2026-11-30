@@ -153,14 +153,20 @@ internal object ContextCompactionPlanner {
      * result of the tools that actually carried out the work.
      */
     fun requiredToolRetentionInstructions(): String = """
-        TOOL EXECUTION RETENTION IS MANDATORY:
-        The conversation can contain [Completed tool execution record] blocks. Preserve every
-        completed tool call in the resulting summary. Include the tool name, the meaningful
-        arguments or target, and the factual outcome. Preserve errors, important returned values,
-        file paths, URLs, IDs, and state changes. Use a clearly labelled "Tool execution history"
-        section when any tool record is present. Do not replace these records with a vague phrase
-        such as "tools were used". If an output is long, condense it faithfully instead of
-        omitting its result.
+        TASK CONTINUITY & TOOL EXECUTION RETENTION ARE MANDATORY:
+        1. Structure the summary as an actionable continuation handoff so the assistant can
+           immediately resume the active task without asking the user for missing context:
+           - Active Goal & Constraints: exact user request, requirements, and open questions
+           - Completed Work & Current State: concrete decisions, exact file paths, symbols,
+             commands/configs, verified findings, and any active errors
+           - Exact Pending Next Steps: what still needs to be done next
+        2. The conversation can contain [Completed tool execution record] blocks. Preserve every
+           completed tool call in the resulting summary. Include the tool name, the meaningful
+           arguments or target, and the factual outcome. Preserve errors, important returned
+           values, file paths, URLs, IDs, and state changes. Use a clearly labelled "Tool execution
+           history" section when any tool record is present. Do not replace these records with a
+           vague phrase such as "tools were used". If an output is long, condense it faithfully
+           instead of omitting its result.
     """.trimIndent()
 
     /**
@@ -380,7 +386,7 @@ internal object ContextCompactionPlanner {
         val header = "### Conversation Summary (Extractive Fallback)\n\n"
         val remainingBudget = (targetTokens.coerceAtLeast(256) - estimateTokens(header)).coerceAtLeast(64)
         val combined = nonBlank.joinToString("\n\n")
-        return header + truncateToTokenBudget(combined, remainingBudget)
+        return header + truncateHeadAndTailToTokenBudget(combined, remainingBudget)
     }
 
     /**
@@ -448,21 +454,53 @@ internal object ContextCompactionPlanner {
                 null
             } else {
                 buildString {
-                    appendLine("- Call ID: ${part.toolCallId}")
-                    appendLine("- Tool: ${part.toolName}")
+                    appendLine("- Tool: ${part.toolName} (${part.toolCallId})")
+                    appendLine("  Input: ${part.input.take(300)}")
                     appendLine("  Result:")
                     part.output.forEach { appendPartForSummary(it) }
-                    appendLine("  Input: ${part.input}")
                 }.trim()
             }
         }
         is UIMessagePart.ToolResult -> buildString {
-            appendLine("- Call ID: ${part.toolCallId}")
-            appendLine("- Tool: ${part.toolName}")
+            appendLine("- Tool: ${part.toolName} (${part.toolCallId})")
+            appendLine("  Input: ${part.arguments.take(300)}")
             appendLine("  Result: ${part.content}")
-            appendLine("  Input: ${part.arguments}")
         }.trim()
         else -> null
+    }
+
+    private fun truncateHeadAndTailToTokenBudget(text: String, maxTokens: Int): String {
+        if (maxTokens <= 0) return "[omitted: summary budget exhausted]"
+        if (estimateTokens(text) <= maxTokens) return text
+        val separator = "\n\n[... earlier middle messages omitted ...]\n\n"
+        val sepTokens = estimateTokens(separator)
+        if (maxTokens <= sepTokens + 20) return truncateToTokenBudget(text, maxTokens)
+        val usable = maxTokens - sepTokens
+        // Keep 30% from the start (original goal/task) and 70% from the end (recent work/next steps).
+        val headBudget = (usable * 3 / 10).coerceAtLeast(16)
+        val tailBudget = (usable - headBudget).coerceAtLeast(16)
+
+        var headEnd = 0
+        var hAscii = 0L
+        var hNonAscii = 0L
+        while (headEnd < text.length) {
+            if (text[headEnd].code <= 0x7F) hAscii++ else hNonAscii++
+            if (hNonAscii + (hAscii + 2L) / 3L > headBudget) break
+            headEnd++
+        }
+
+        var tailStart = text.length
+        var tAscii = 0L
+        var tNonAscii = 0L
+        while (tailStart > headEnd) {
+            val ch = text[tailStart - 1]
+            if (ch.code <= 0x7F) tAscii++ else tNonAscii++
+            if (tNonAscii + (tAscii + 2L) / 3L > tailBudget) break
+            tailStart--
+        }
+
+        if (tailStart <= headEnd) return text
+        return text.substring(0, headEnd).trimEnd() + separator + text.substring(tailStart).trimStart()
     }
 
     private fun truncateToTokenBudget(text: String, maxTokens: Int): String {

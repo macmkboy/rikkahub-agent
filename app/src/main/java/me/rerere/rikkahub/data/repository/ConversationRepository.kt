@@ -61,6 +61,13 @@ class ConversationRepository(
         }
     }
 
+    suspend fun getRecentConversationSummaries(assistantId: Uuid, limit: Int = 10): List<Conversation> {
+        return conversationDAO.getRecentConversationSummariesOfAssistant(
+            assistantId = assistantId.toString(),
+            limit = limit,
+        ).map(::conversationSummaryToConversation)
+    }
+
     fun getConversationsOfAssistant(assistantId: Uuid): Flow<List<Conversation>> {
         return conversationDAO
             .getConversationsOfAssistant(assistantId.toString())

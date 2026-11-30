@@ -113,4 +113,34 @@ class ToolOutputTruncatorTest {
         assertTrue(toolText.length < 1_200)
         assertTrue(toolText.contains("omitted"))
     }
+
+    @Test
+    fun `persisted hard ceiling is 256K chars`() {
+        assertEquals(256_000, ToolOutputTruncator.PERSISTED_MAX_CHARS)
+    }
+
+    @Test
+    fun `truncateToolOutputByChars leaves multi-line output untouched when under maxChars`() {
+        val text = (1..400).joinToString("\n") { "line-$it" }
+        val parts = listOf(UIMessagePart.Text(text))
+
+        val result = ToolOutputTruncator.truncateToolOutputByChars(parts, maxChars = 64_000)
+
+        assertSame(parts[0], result[0])
+        assertEquals(text, (result[0] as UIMessagePart.Text).text)
+    }
+
+    @Test
+    fun `truncateToolOutputByChars preserves head and tail when over maxChars`() {
+        val text = "HEAD_" + "a".repeat(2_000) + "_TAIL"
+        val parts = listOf(UIMessagePart.Text(text))
+
+        val result = ToolOutputTruncator.truncateToolOutputByChars(parts, maxChars = 500)
+        val truncated = (result[0] as UIMessagePart.Text).text
+
+        assertTrue(truncated.startsWith("HEAD_"))
+        assertTrue(truncated.endsWith("_TAIL"))
+        assertTrue(truncated.contains("chars omitted"))
+        assertTrue(truncated.length < 600)
+    }
 }

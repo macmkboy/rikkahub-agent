@@ -34,6 +34,9 @@ object ContextCompactionView {
             // sourceEndNodeId is a MessageNode id, never a message id, so reusing it as this
             // synthetic message's id cannot collide with a real message's id.
             id = compaction.sourceEndNodeId,
+            // Mark as a context checkpoint so limitContext() never truncates the summary away
+            // when a long tail grows past assistant.contextMessageLimit.
+            isContextCheckpoint = true,
         )
 
     fun build(

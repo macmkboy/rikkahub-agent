@@ -24,11 +24,11 @@ object ToolOutputTruncator {
 
     /**
      * Hard safety ceiling for a single tool-output text part held in memory / persisted,
-     * applied even when user-facing truncation is disabled. Matches the settings slider max.
-     * Multi-hundred-KB outputs otherwise get decoded for every chat load and exhaust the
-     * 256 MB heap on low-RAM devices.
+     * applied even when user-facing truncation is disabled (256K chars ≈ 512 KB UTF-16, safe
+     * with `largeHeap`). Multi-hundred-KB outputs beyond this ceiling would otherwise get
+     * decoded on every chat load and risk OOM on low-RAM devices.
      */
-    const val PERSISTED_MAX_CHARS = 64_000
+    const val PERSISTED_MAX_CHARS = 256_000
     private const val AGED_HEAD_LINES = 25
     private const val AGED_TAIL_LINES = 25
 
@@ -55,7 +55,7 @@ object ToolOutputTruncator {
     private fun clampToolPart(part: UIMessagePart, maxChars: Int): UIMessagePart {
         if (!isOversizedTool(part, maxChars)) return part
         val tool = part as UIMessagePart.Tool
-        return tool.copy(output = truncateToolOutputParts(tool.output, maxChars = maxChars))
+        return tool.copy(output = truncateToolOutputByChars(tool.output, maxChars = maxChars))
     }
 
     fun truncateStructured(
@@ -95,7 +95,7 @@ object ToolOutputTruncator {
         }
     }
 
-    private fun truncateByChars(text: String, maxChars: Int): String {
+    fun truncateByChars(text: String, maxChars: Int): String {
         val safeMax = maxChars.coerceAtLeast(256)
         if (text.length <= safeMax) return text
         val headChars = safeMax * 2 / 5
@@ -107,6 +107,19 @@ object ToolOutputTruncator {
             append(omittedChars)
             append(" chars omitted ...]\n\n")
             append(text, text.length - tailChars, text.length)
+        }
+    }
+
+    fun truncateToolOutputByChars(
+        parts: List<UIMessagePart>,
+        maxChars: Int = PERSISTED_MAX_CHARS,
+    ): List<UIMessagePart> = parts.map { part ->
+        when (part) {
+            is UIMessagePart.Text -> {
+                if (part.text.length <= maxChars) part
+                else part.copy(text = truncateByChars(part.text, maxChars))
+            }
+            else -> part
         }
     }
 

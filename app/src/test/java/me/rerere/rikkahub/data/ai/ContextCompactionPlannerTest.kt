@@ -501,6 +501,24 @@ class ContextCompactionPlannerTest {
         assertTrue(fallback.contains("vi.unstubAllGlobals()"))
     }
 
+    @Test
+    fun `deterministicFallbackSummary preserves both initial goal and latest active state`() {
+        val sources = listOf(
+            "USER_GOAL: Build and deploy widget service to prod",
+            "MIDDLE_NOISE: " + "verbose log line ".repeat(600),
+            "LATEST_STATE: Modified Widget.kt, next step is running smoke tests",
+        )
+
+        val fallback = ContextCompactionPlanner.deterministicFallbackSummary(
+            sources = sources,
+            targetTokens = 500,
+        )
+
+        assertTrue("Missing head goal", fallback.contains("USER_GOAL: Build and deploy widget service to prod"))
+        assertTrue("Missing tail state", fallback.contains("LATEST_STATE: Modified Widget.kt, next step is running smoke tests"))
+        assertTrue(fallback.contains("earlier middle messages omitted"))
+    }
+
     private fun toolMessage(name: String) = UIMessage(
         role = MessageRole.ASSISTANT,
         parts = listOf(

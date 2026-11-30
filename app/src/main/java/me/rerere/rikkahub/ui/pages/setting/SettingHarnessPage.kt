@@ -332,20 +332,20 @@ fun SettingHarnessPage(vm: SettingVM = koinViewModel()) {
                             supportingContent = {
                                 Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
                                     Text(
-                                        text = "${settings.toolOutputMaxChars} chars max per tool output (12,000 default)",
+                                        text = "${settings.toolOutputMaxChars} chars max per tool output (12,000 default, max 256,000)",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
                                     Slider(
-                                        value = settings.toolOutputMaxChars.toFloat().coerceIn(4_000f, 64_000f),
+                                        value = settings.toolOutputMaxChars.toFloat().coerceIn(4_000f, 256_000f),
                                         onValueChange = { newVal ->
-                                            val rounded = (newVal / 2_000f).roundToInt() * 2_000
+                                            val rounded = (newVal / 4_000f).roundToInt() * 4_000
                                             vm.updateSettings { current ->
-                                                current.copy(toolOutputMaxChars = rounded.coerceIn(4_000, 64_000))
+                                                current.copy(toolOutputMaxChars = rounded.coerceIn(4_000, 256_000))
                                             }
                                         },
-                                        valueRange = 4_000f..64_000f,
-                                        steps = 29,
+                                        valueRange = 4_000f..256_000f,
+                                        steps = 62,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }

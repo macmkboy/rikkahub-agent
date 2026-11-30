@@ -3187,7 +3187,7 @@ class ChatService(
         // ignores a tool record.
         val toolDigest = ContextCompactionPlanner.mandatoryToolExecutionDigest(
             messages = messagesToCompress,
-            maxTokens = (targetTokens / 3).coerceAtLeast(1),
+            maxTokens = (targetTokens / 2).coerceAtLeast(1_500),
         )
         // The deterministic tool digest is appended after the model response. It does not
         // consume the model's output budget, so keep the configured prose target intact.

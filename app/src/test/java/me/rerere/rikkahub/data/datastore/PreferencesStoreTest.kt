@@ -49,6 +49,14 @@ class PreferencesStoreTest {
         assertEquals(30_000, settings.getContextCompactionTargetTokens(372_000))
     }
 
+    @Test
+    fun `compression target enforces 2000 token floor on smaller contexts`() {
+        val settings = Settings()
+
+        assertEquals(2_000, settings.getContextCompactionTargetTokens(64_000))
+        assertEquals(2_000, settings.getContextCompactionTargetTokens(32_000))
+    }
+
     /**
      * #36: `subAgents` is a new field on [Settings]. An install that predates it wrote
      * JSON with no "subAgents" key at all - reproduced here by stripping the key from a fresh

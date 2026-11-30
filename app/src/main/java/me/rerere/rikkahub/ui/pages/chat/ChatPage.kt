@@ -85,6 +85,8 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.datastore.getCompactionContextLength
+import me.rerere.rikkahub.data.datastore.getContextCompactionTargetTokens
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.datastore.getCurrentChatModel
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
@@ -594,7 +596,9 @@ private fun ChatPageContent(
                     scope.launch {
                         vm.handleCompressContext(
                             additionalPrompt = "",
-                            targetTokens = 1000,
+                            targetTokens = setting.getContextCompactionTargetTokens(
+                                setting.getCompactionContextLength(currentChatModel),
+                            ),
                             keepRecentMessages = 32,
                         ).await().fold(
                             onSuccess = {

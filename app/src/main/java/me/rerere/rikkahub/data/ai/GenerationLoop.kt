@@ -1740,7 +1740,11 @@ class GenerationLoop(
             val preparedHistory = messages.limitContext(assistant.contextMessageLimit).ageOldToolImages()
             addAll(
                 if (settings.enableToolOutputTruncation) {
-                    ToolOutputTruncator.decayAgedToolOutputs(preparedHistory)
+                    ToolOutputTruncator.decayAgedToolOutputs(
+                        preparedHistory,
+                        keepRecentToolCalls = 8,
+                        maxAgedChars = 4_000,
+                    )
                 } else {
                     preparedHistory
                 }
@@ -1919,35 +1923,32 @@ class GenerationLoop(
         enableTruncation: Boolean = true,
         maxChars: Int = MAX_TOOL_OUTPUT_CHARS,
     ): List<UIMessagePart> {
-        if (!enableTruncation) {
-            // Even with truncation off, never persist a single part above the hard ceiling:
-            // it is re-decoded on every chat load and can OOM low-RAM devices.
-            return ToolOutputTruncator.truncateToolOutputParts(
-                output,
-                maxChars = ToolOutputTruncator.PERSISTED_MAX_CHARS,
-            )
-        }
-        val effectiveMaxChars = maxChars.coerceAtLeast(1_000)
         val textParts = output.filterIsInstance<UIMessagePart.Text>()
         val nonTextParts = output.filter { it !is UIMessagePart.Text }
         val totalChars = textParts.sumOf { it.text.length }
 
+        // Even with user-facing truncation off, enforce the hard memory ceiling so a single
+        // giant result cannot exhaust the heap on future chat loads.
+        val effectiveMaxChars = if (enableTruncation) {
+            maxChars.coerceAtLeast(1_000)
+        } else {
+            ToolOutputTruncator.PERSISTED_MAX_CHARS
+        }
+
         if (totalChars <= effectiveMaxChars) {
-            return ToolOutputTruncator.truncateToolOutputParts(output, maxChars = effectiveMaxChars)
+            return output
         }
 
         if (!hasShellAccess) {
-            Log.i(TAG, "maybeTruncateToolOutput: structured head+tail truncation for $toolCallId ($totalChars chars)")
-            return ToolOutputTruncator.truncateToolOutputParts(output, maxChars = effectiveMaxChars)
+            Log.i(TAG, "maybeTruncateToolOutput: head+tail truncation for $toolCallId ($totalChars chars > $effectiveMaxChars)")
+            return ToolOutputTruncator.truncateToolOutputByChars(output, maxChars = effectiveMaxChars)
         }
 
         Log.i(TAG, "maybeTruncateToolOutput: truncating tool $toolCallId output ($totalChars chars) and spilling to file")
 
         val fullText = textParts.joinToString("\n") { it.text }
-        val structuredPreview = ToolOutputTruncator.truncateStructured(
+        val structuredPreview = ToolOutputTruncator.truncateByChars(
             text = fullText,
-            headLines = 100,
-            tailLines = 150,
             maxChars = effectiveMaxChars,
         )
 

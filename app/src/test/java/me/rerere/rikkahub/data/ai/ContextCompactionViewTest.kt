@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai
 
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.limitContext
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.ConversationCompaction
 import me.rerere.rikkahub.data.model.MessageNode
@@ -532,5 +533,33 @@ class ContextCompactionViewTest {
         }
 
         return conversation.copy(messageNodes = nodes)
+    }
+
+    @Test
+    fun `compacted summary is marked as context checkpoint and survives limitContext`() {
+        val nodes = (1..8).map { idx ->
+            MessageNode(messages = listOf(UIMessage.user("msg-$idx")))
+        }
+        val conversation = Conversation(
+            assistantId = Uuid.random(),
+            messageNodes = nodes,
+        )
+        val compaction = ConversationCompaction(
+            conversationId = conversation.id,
+            summary = "summary of 1 and 2",
+            tailStartNodeId = nodes[2].id,
+            sourceEndNodeId = nodes[1].id,
+            summaryModelId = Uuid.random(),
+            isAuto = true,
+            sourceTokenEstimate = 500,
+            createdAt = Instant.now(),
+        )
+
+        val view = ContextCompactionView.build(conversation, compaction)
+
+        assertTrue(view.messages.first().isContextCheckpoint)
+        val limited = view.messages.limitContext(2)
+        assertEquals("summary of 1 and 2", limited.first().toText())
+        assertTrue(limited.size in 2..3)
     }
 }
