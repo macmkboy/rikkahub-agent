@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import me.rerere.ai.ui.UIMessage
 import me.rerere.common.android.Logging
+import me.rerere.rikkahub.data.ai.ToolOutputTruncator
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.ConversationCompactionDAO
@@ -642,7 +643,11 @@ class ConversationRepository(
             val nodes = mutableListOf<MessageNode>()
 
             fun toMessageNode(entity: MessageNodeEntity): MessageNode {
-                val messages = JsonInstant.decodeFromString<List<UIMessage>>(entity.messages)
+                // Clamp legacy oversized tool outputs (saved before the hard ceiling existed)
+                // so they don't stay resident for the whole session.
+                val messages = ToolOutputTruncator.clampPersistedToolOutputs(
+                    JsonInstant.decodeFromString<List<UIMessage>>(entity.messages)
+                )
                 val nodeId = Uuid.parse(entity.id)
                 return MessageNode(
                     id = nodeId,
@@ -679,7 +684,8 @@ class ConversationRepository(
             }
 
             var offset = 0
-            val pageSize = 64
+            // Small pages bound peak memory: each row's raw JSON stays alive until its page is decoded.
+            val pageSize = 16
             while (true) {
                 val page = try {
                     messageNodeDAO.getNodesOfConversationPaged(conversationId, pageSize, offset)

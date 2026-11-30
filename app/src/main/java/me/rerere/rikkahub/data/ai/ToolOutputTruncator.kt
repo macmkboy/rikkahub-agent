@@ -21,8 +21,42 @@ object ToolOutputTruncator {
     const val DEFAULT_MAX_CHARS = 32_000
     const val DEFAULT_KEEP_RECENT_TOOL_CALLS = 4
     const val DEFAULT_AGED_MAX_CHARS = 1_800
+
+    /**
+     * Hard safety ceiling for a single tool-output text part held in memory / persisted,
+     * applied even when user-facing truncation is disabled. Matches the settings slider max.
+     * Multi-hundred-KB outputs otherwise get decoded for every chat load and exhaust the
+     * 256 MB heap on low-RAM devices.
+     */
+    const val PERSISTED_MAX_CHARS = 64_000
     private const val AGED_HEAD_LINES = 25
     private const val AGED_TAIL_LINES = 25
+
+    /**
+     * Clamps every tool-output text part above [maxChars] to a head/tail digest. Returns the
+     * same list instance when nothing exceeds the ceiling, so the common path allocates nothing.
+     */
+    fun clampPersistedToolOutputs(
+        messages: List<UIMessage>,
+        maxChars: Int = PERSISTED_MAX_CHARS,
+    ): List<UIMessage> {
+        val needsClamp = messages.any { msg -> msg.parts.any { isOversizedTool(it, maxChars) } }
+        if (!needsClamp) return messages
+        return messages.map { msg ->
+            if (msg.parts.none { isOversizedTool(it, maxChars) }) return@map msg
+            msg.copy(parts = msg.parts.map { part -> clampToolPart(part, maxChars) })
+        }
+    }
+
+    private fun isOversizedTool(part: UIMessagePart, maxChars: Int): Boolean =
+        part is UIMessagePart.Tool &&
+            part.output.any { it is UIMessagePart.Text && it.text.length > maxChars }
+
+    private fun clampToolPart(part: UIMessagePart, maxChars: Int): UIMessagePart {
+        if (!isOversizedTool(part, maxChars)) return part
+        val tool = part as UIMessagePart.Tool
+        return tool.copy(output = truncateToolOutputParts(tool.output, maxChars = maxChars))
+    }
 
     fun truncateStructured(
         text: String,

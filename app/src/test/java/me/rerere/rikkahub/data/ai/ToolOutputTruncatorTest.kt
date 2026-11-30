@@ -4,6 +4,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -64,5 +65,52 @@ class ToolOutputTruncatorTest {
         assertTrue(secondToolText.contains("omitted"))
         assertEquals(longOutput, thirdToolText)
         assertEquals(longOutput, sixthToolText)
+    }
+
+    @Test
+    fun `clampPersistedToolOutputs returns same instance when nothing exceeds ceiling`() {
+        val messages = listOf(
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(
+                    UIMessagePart.Tool(
+                        toolCallId = "call-small",
+                        toolName = "workspace_shell",
+                        input = "{}",
+                        output = listOf(UIMessagePart.Text("short")),
+                    )
+                ),
+            )
+        )
+
+        assertSame(messages, ToolOutputTruncator.clampPersistedToolOutputs(messages, maxChars = 1_000))
+    }
+
+    @Test
+    fun `clampPersistedToolOutputs clamps oversized tool output and leaves other parts intact`() {
+        val huge = "x".repeat(10_000)
+        val userText = "y".repeat(10_000)
+        val messages = listOf(
+            UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text(userText))),
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(
+                    UIMessagePart.Tool(
+                        toolCallId = "call-huge",
+                        toolName = "workspace_shell",
+                        input = "{}",
+                        output = listOf(UIMessagePart.Text(huge)),
+                    )
+                ),
+            ),
+        )
+
+        val clamped = ToolOutputTruncator.clampPersistedToolOutputs(messages, maxChars = 1_000)
+
+        assertSame(messages[0], clamped[0])
+        val toolText = (clamped[1].parts.single() as UIMessagePart.Tool)
+            .output.filterIsInstance<UIMessagePart.Text>().single().text
+        assertTrue(toolText.length < 1_200)
+        assertTrue(toolText.contains("omitted"))
     }
 }

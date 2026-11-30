@@ -1919,7 +1919,14 @@ class GenerationLoop(
         enableTruncation: Boolean = true,
         maxChars: Int = MAX_TOOL_OUTPUT_CHARS,
     ): List<UIMessagePart> {
-        if (!enableTruncation) return output
+        if (!enableTruncation) {
+            // Even with truncation off, never persist a single part above the hard ceiling:
+            // it is re-decoded on every chat load and can OOM low-RAM devices.
+            return ToolOutputTruncator.truncateToolOutputParts(
+                output,
+                maxChars = ToolOutputTruncator.PERSISTED_MAX_CHARS,
+            )
+        }
         val effectiveMaxChars = maxChars.coerceAtLeast(1_000)
         val textParts = output.filterIsInstance<UIMessagePart.Text>()
         val nonTextParts = output.filter { it !is UIMessagePart.Text }
