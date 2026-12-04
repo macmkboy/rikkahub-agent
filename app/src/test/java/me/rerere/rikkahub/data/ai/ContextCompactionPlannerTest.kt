@@ -519,6 +519,51 @@ class ContextCompactionPlannerTest {
         assertTrue(fallback.contains("earlier middle messages omitted"))
     }
 
+    @Test
+    fun `extractInitialTaskAnchor captures first user prompt and carries it verbatim across compactions`() {
+        val initialPrompt = "Implement strict schema validation for /v1/policy and verify with pytest."
+        val messagesRound1 = listOf(
+            UIMessage.system("System instructions").copy(isSynthetic = true),
+            UIMessage.user(initialPrompt),
+            UIMessage.assistant("Working on it"),
+        )
+        val anchor1 = ContextCompactionPlanner.extractInitialTaskAnchor(messagesRound1)
+        assertTrue(anchor1.contains("[Original Task / Initial Instructions — Verbatim Anchor]"))
+        assertTrue(anchor1.contains(initialPrompt))
+
+        val messagesRound2 = listOf(
+            UIMessage.user("[Summary of previous conversation]\n\n$anchor1\n\nLater progress..."),
+            UIMessage.user("Continue step 2"),
+        )
+        val anchor2 = ContextCompactionPlanner.extractInitialTaskAnchor(messagesRound2)
+        assertEquals(anchor1, anchor2)
+    }
+
+    @Test
+    fun `mandatory tool digest keeps recent records readable instead of shredding all entries`() {
+        val messages = listOf(
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = (1..80).map { index ->
+                    executedTool(
+                        "shell-$index",
+                        "{\"cmd\":\"echo step-$index\"}",
+                        "exit=0 important output payload #$index",
+                    )
+                },
+            ),
+        )
+
+        val digest = ContextCompactionPlanner.mandatoryToolExecutionDigest(
+            messages = messages,
+            maxTokens = 1_500,
+        )
+
+        assertTrue(digest.contains("earlier tool calls omitted from ledger"))
+        assertTrue(digest.contains("important output payload #80"))
+        assertFalse(digest.contains("shell-1 "))
+    }
+
     private fun toolMessage(name: String) = UIMessage(
         role = MessageRole.ASSISTANT,
         parts = listOf(

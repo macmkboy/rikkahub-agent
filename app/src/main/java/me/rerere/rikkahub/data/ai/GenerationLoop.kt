@@ -768,6 +768,7 @@ class GenerationLoop(
                     buildMemoryTools(
                         repository = memoryRepo,
                         assistantId = memoryAssistantId,
+                        subAgentMode = isSubAgent,
                     ).filter { me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, it.name) }
                      .let(this::addAll)
                 }
@@ -1676,10 +1677,28 @@ class GenerationLoop(
                     assistant.systemPrompt
                 }
             }
-            // Never dump orchestrator-level inline memory (/profile, /preferences, orchestration notes) into sub-agents.
-            val memoryPrompt = if (!isSubAgent && assistant.enableMemory && me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, "memory_tool")) {
-                buildMemoryPrompt(files = memories)
-            } else ""
+            // Sub-agents never receive orchestrator-level inline memory (/profile, /preferences, orchestration notes).
+            // When MEMORY capability is granted, expose only a read-only listing of scoped project/domain paths.
+            val memoryPrompt = when {
+                !isSubAgent && assistant.enableMemory && me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, "memory_tool") ->
+                    buildMemoryPrompt(files = memories)
+                isSubAgent && me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, "memory_read") -> {
+                    val scopedMemories = memories.filterNot {
+                        me.rerere.rikkahub.subagent.SubAgentPromptFilter.isOrchestratorMemoryPath(it.path)
+                    }
+                    if (scopedMemories.isEmpty()) {
+                        ""
+                    } else {
+                        buildString {
+                            appendLine("Read-only project memory files (call memory_read with paths if needed; never modify memory):")
+                            appendLine("<memory_listing>")
+                            scopedMemories.forEach { appendLine(it.path) }
+                            append("</memory_listing>")
+                        }
+                    }
+                }
+                else -> ""
+            }
             val recentChatsPrompt = if (assistant.enableRecentChatsReference && !isSubAgent) {
                 buildRecentChatsPrompt(assistant, conversationRepo)
             } else ""
@@ -1703,23 +1722,30 @@ class GenerationLoop(
                     val repo = workspaceRepository ?: org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<me.rerere.rikkahub.data.repository.WorkspaceRepository>()
                     val wsDir = repo?.resolveAbsoluteFile(wsId, "/workspace")
                     if (wsDir != null) {
+                        val subagentRulesFile = if (isSubAgent) java.io.File(wsDir, ".rikkahub/subagent-rules.md") else null
                         val rulesFile = java.io.File(wsDir, ".rikkahub/rules.md")
                         val agentsFile = java.io.File(wsDir, "AGENTS.md")
                         when {
-                            rulesFile.exists() && rulesFile.isFile -> rulesFile.readText()
-                            agentsFile.exists() && agentsFile.isFile -> agentsFile.readText()
-                            else -> ""
+                            subagentRulesFile != null && subagentRulesFile.exists() && subagentRulesFile.isFile ->
+                                subagentRulesFile.readText() to true
+                            rulesFile.exists() && rulesFile.isFile -> rulesFile.readText() to false
+                            agentsFile.exists() && agentsFile.isFile -> agentsFile.readText() to false
+                            else -> "" to false
                         }
-                    } else ""
+                    } else "" to false
+                } else "" to false
+            }.getOrDefault("" to false)
+            val rulesPrompt = if (isSubAgent && rawRulesPrompt.first.isNotBlank()) {
+                val filtered = if (rawRulesPrompt.second) {
+                    rawRulesPrompt.first.trim()
+                } else {
+                    me.rerere.rikkahub.subagent.SubAgentPromptFilter.stripOrchestratorRules(rawRulesPrompt.first)
+                }
+                if (filtered.isNotBlank()) {
+                    "[Sub-agent Workspace Rules]\n$filtered"
                 } else ""
-            }.getOrDefault("")
-            val rulesPrompt = if (isSubAgent && rawRulesPrompt.isNotBlank()) {
-                "[Sub-agent note: The workspace rules below may include orchestrator-level directives. " +
-                    "Follow only project, coding, and verification rules relevant to your assigned task; " +
-                    "ignore any instructions about acting as orchestrator, dispatching sub-agents, or editing assistant memory.]\n\n" +
-                    rawRulesPrompt
             } else {
-                rawRulesPrompt
+                rawRulesPrompt.first
             }
 
             val latestUserText = messages.lastOrNull { it.role == MessageRole.USER }?.parts
@@ -1744,6 +1770,23 @@ class GenerationLoop(
             } else null
             val skillsPrompt = skillsSelection?.renderMarkdown().orEmpty()
 
+            val subAgentRole = if (isSubAgent) {
+                conversationId?.let { id ->
+                    org.koin.core.context.GlobalContext.getOrNull()
+                        ?.getOrNull<me.rerere.rikkahub.subagent.SubAgentRegistry>()
+                        ?.getByConversationId(id.toString())
+                        ?.agentName
+                } ?: conversationSystemPrompt?.let { prompt ->
+                    Regex("""You are "([^"]+)", a worker SUB-AGENT""").find(prompt)?.groupValues?.getOrNull(1)
+                }
+            } else null
+            val effectiveSystemAddendum = if (isSubAgent) {
+                val anchor = me.rerere.rikkahub.subagent.SubAgentPromptFilter.recencyRoleAnchor(subAgentRole)
+                listOfNotNull(systemAddendum?.takeIf { it.isNotBlank() }, anchor).joinToString("\n\n")
+            } else {
+                systemAddendum
+            }
+
             val toolPrompts = tools.map { tool -> tool.systemPrompt(model, messages) }
             // Split into stable (assistant + tools) and volatile (memory + recent chats +
             // addendum) so prompt caching survives memory injection: the stable part is the
@@ -1753,7 +1796,7 @@ class GenerationLoop(
                 memoryPrompt = memoryPrompt,
                 recentChatsPrompt = recentChatsPrompt,
                 toolPrompts = toolPrompts,
-                systemAddendum = systemAddendum,
+                systemAddendum = effectiveSystemAddendum,
                 projectDoc = projectDoc,
                 rulesPrompt = rulesPrompt,
                 skillsPrompt = skillsPrompt,

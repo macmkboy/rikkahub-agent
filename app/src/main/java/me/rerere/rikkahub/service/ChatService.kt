@@ -2602,6 +2602,9 @@ class ChatService(
         conversation: Conversation,
         force: Boolean = false
     ) = withContext(Dispatchers.IO) {
+        if (!force && conversation.title.startsWith("[Sub-agent")) {
+            return@withContext
+        }
         val shouldGenerate = when {
             force -> true
             conversation.title.isBlank() -> true
@@ -3213,6 +3216,11 @@ class ChatService(
             messages = messagesToCompress,
             maxTokens = (targetTokens / 2).coerceAtLeast(1_500),
         )
+        val isSubAgentCompaction = me.rerere.rikkahub.subagent.SubAgentToolPolicies.isSubAgent(conversation.id) ||
+            conversation.title.startsWith("[Sub-agent")
+        val subAgentRole = me.rerere.rikkahub.subagent.SubAgentPromptFilter
+            .extractSubAgentRoleFromTitle(conversation.title)
+        val initialTaskAnchor = ContextCompactionPlanner.extractInitialTaskAnchor(messagesToCompress)
         // The deterministic tool digest is appended after the model response. It does not
         // consume the model's output budget, so keep the configured prose target intact.
         val modelSummaryTargetTokens = targetTokens.coerceAtLeast(1)
@@ -3224,13 +3232,29 @@ class ChatService(
         suspend fun compressSources(
             sources: List<String>,
             requestedTargetTokens: Int,
+            isReduceSynthesis: Boolean = false,
         ): String {
             val contentToCompress = sources.joinToString("\n\n")
             val prompt = buildString {
                 // Put this before the editable prompt and the source material so it remains a
                 // top-level instruction even when a user wrote a minimal custom template.
+                if (isReduceSynthesis) {
+                    append(ContextCompactionPlanner.reduceSynthesisInstructions())
+                    appendLine()
+                    appendLine()
+                }
+                if (isSubAgentCompaction) {
+                    val roleLabel = subAgentRole?.let { " (role: $it)" }.orEmpty()
+                    append(
+                        "SUB-AGENT ROLE PRESERVATION: This conversation is a SUB-AGENT worker$roleLabel, " +
+                            "NOT the orchestrator. Keep that worker role explicit in the summary and do NOT " +
+                            "frame next steps as orchestrator delegation or dispatching other sub-agents."
+                    )
+                    appendLine()
+                    appendLine()
+                }
                 append(ContextCompactionPlanner.requiredToolRetentionInstructions())
-                if (rawContextRetentionReport.isNotBlank()) {
+                if (!isReduceSynthesis && rawContextRetentionReport.isNotBlank()) {
                     appendLine()
                     appendLine()
                     appendLine(
@@ -3422,7 +3446,7 @@ class ChatService(
                     ),
                     groupCount = sourceGroups.size,
                     maxPerRequestTokens = COMPACTION_MAX_REQUEST_OUTPUT_TOKENS,
-                )
+                ).coerceAtLeast(512)
             }
             Log.i(
                 TAG,
@@ -3431,13 +3455,26 @@ class ChatService(
             )
             val summaries = compressGroups(sourceGroups, passTargetTokens)
             val combinedSummary = summaries.joinToString("\n\n")
-            if (
-                summaries.size == 1 ||
-                ContextCompactionPlanner.estimateTokens(combinedSummary) <= mapInputBudgetTokens
-            ) {
-                // Preserve group order. For the common two-group case this is the final result,
-                // so no extra reduce request is needed.
-                finalSummary = combinedSummary
+            if (summaries.size == 1) {
+                finalSummary = summaries.single()
+                continue
+            }
+            if (ContextCompactionPlanner.estimateTokens(combinedSummary) <= mapInputBudgetTokens) {
+                // Synthesize multi-chunk summaries into one cohesive handoff so the resuming model
+                // does not receive fragmented partial summaries or repeated headers.
+                finalSummary = if (compactionRemainingMs() > 15_000L) {
+                    runCatching {
+                        compressSources(
+                            sources = listOf(combinedSummary),
+                            requestedTargetTokens = modelSummaryTargetTokens.coerceAtMost(COMPACTION_MAX_REQUEST_OUTPUT_TOKENS),
+                            isReduceSynthesis = true,
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Compaction synthesis reduce pass failed; keeping concatenated chunks", err)
+                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: combinedSummary
+                } else {
+                    combinedSummary
+                }
                 continue
             }
 
@@ -3465,9 +3502,14 @@ class ChatService(
             "Conversation changed while context was being compressed"
         }
 
+        val subAgentSummaryHeader = if (isSubAgentCompaction) {
+            "[Sub-agent Role: ${subAgentRole ?: "worker"} — NOT orchestrator]"
+        } else null
         val compaction = ConversationCompaction(
             conversationId = conversation.id,
             summary = listOfNotNull(
+                subAgentSummaryHeader,
+                initialTaskAnchor.takeIf { it.isNotBlank() },
                 finalSummary,
                 toolDigest.takeIf { it.isNotBlank() },
                 rawContextRetentionReport.takeIf { it.isNotBlank() },

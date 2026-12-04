@@ -184,6 +184,9 @@ fun subagentDispatchTool(
 
                 Approval-required: every dispatch needs explicit confirmation. Eligible for
                 Always Allow if the user trusts the assistant to delegate freely.
+
+                Do NOT include orchestrator-only directives (such as triage blocks, spawning or
+                dispatching other sub-agents, or editing assistant memory) in `task` or `system_prompt`.
             """.trimIndent()
         )
         if (enabledProfiles.isNotEmpty()) {

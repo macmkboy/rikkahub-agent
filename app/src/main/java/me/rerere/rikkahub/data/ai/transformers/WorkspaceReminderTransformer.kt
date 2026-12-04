@@ -77,6 +77,27 @@ class WorkspaceReminderTransformer(
         val workingDirectory = Paths.get("/workspace")
             .resolve(cwd?.takeIf { it.isNotBlank() } ?: ".")
             .normalize()
+        if (isSubAgent) {
+            val subagentRules = runCatching {
+                val subPath = "/workspace/.rikkahub/subagent-rules.md"
+                val size = workspaceRepository.rootfsFileSize(workspaceId, subPath)
+                require(size <= MAX_AGENTS_BYTES) { "subagent-rules.md exceeds $MAX_AGENTS_BYTES bytes" }
+                ByteArrayOutputStream().use { output ->
+                    workspaceRepository.exportRootfsFile(workspaceId, subPath, output)
+                    output.toString(Charsets.UTF_8.name())
+                }.takeIf { it.isNotBlank() }
+            }.getOrNull()
+            if (subagentRules != null) {
+                return buildString {
+                    appendLine()
+                    appendLine()
+                    appendLine("<workspace_instructions>")
+                    appendLine("Follow the sub-agent workspace instructions below (.rikkahub/subagent-rules.md):")
+                    appendLine(subagentRules.trim())
+                    append("</workspace_instructions>")
+                }
+            }
+        }
         val paths = linkedSetOf(
             "/root/.agents/AGENTS.md",
             "/workspace/AGENTS.md",
@@ -90,7 +111,12 @@ class WorkspaceReminderTransformer(
                     workspaceRepository.exportRootfsFile(workspaceId, path, output)
                     output.toString(Charsets.UTF_8.name())
                 }
-                content.takeIf { it.isNotBlank() }?.let { path to it }
+                val effective = if (isSubAgent) {
+                    me.rerere.rikkahub.subagent.SubAgentPromptFilter.stripOrchestratorRules(content)
+                } else {
+                    content
+                }
+                effective.takeIf { it.isNotBlank() }?.let { path to it }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -105,7 +131,7 @@ class WorkspaceReminderTransformer(
             appendLine("<workspace_instructions>")
             appendLine("Follow the AGENTS.md instructions below.")
             if (isSubAgent) {
-                appendLine("Sub-agent note: Follow only project, coding, and verification rules relevant to your assigned task. Ignore any sections instructing you to act as orchestrator, spawn sub-agents, or edit assistant memory.")
+                appendLine("Sub-agent note: Orchestrator-only sections have been stripped. Follow only coding and verification rules relevant to your assigned task.")
             }
             instructions.forEach { (path, content) ->
                 appendLine()

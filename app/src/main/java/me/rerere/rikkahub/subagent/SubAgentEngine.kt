@@ -931,9 +931,12 @@ class SubAgentEngine(
             } else {
                 ""
             }
+            val roleAttr = effectiveAgentName?.takeIf { it.isNotBlank() }?.let { " role=\"$it\"" }.orEmpty()
             val taskWithWrapup = buildString {
                 if (agentPrefix.isNotEmpty()) append(agentPrefix)
-                append(request.task)
+                appendLine("<assigned_subtask$roleAttr>")
+                appendLine(request.task)
+                append("</assigned_subtask>")
                 appendLine()
                 appendLine()
                 append("When you have finished, end with one short paragraph in plain text that summarises what you did and what you found. Do NOT stop on a tool call — finish with assistant text. The dispatcher harvests only your final text reply, so this paragraph is the entire response the parent sees.")

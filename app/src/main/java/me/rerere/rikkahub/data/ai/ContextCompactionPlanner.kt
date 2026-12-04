@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.ai
 
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 
@@ -12,15 +13,22 @@ import me.rerere.ai.ui.UIMessagePart
  * character; the caller can recursively reduce their summaries into one final summary.
  */
 internal object ContextCompactionPlanner {
-    private const val DEFAULT_CONTEXT_LENGTH = 8_192
+    private const val DEFAULT_CONTEXT_LENGTH = 64_000
     private const val PROMPT_OVERHEAD_TOKENS = 768
     private const val MIN_INPUT_BUDGET_TOKENS = 512
+    private const val MIN_TOKENS_PER_TOOL_RECORD = 80
     private const val TOOL_HISTORY_HEADER = "[Tool execution history — authoritative retained context]"
     private const val TOOL_HISTORY_FOOTER = "[End tool execution history]"
     private const val TOOL_RECORD_HEADER = "[Retained tool execution record]"
     private const val TOOL_RECORD_FOOTER = "[End retained tool execution record]"
     private const val RAW_CONTEXT_HEADER = "[Raw context retained verbatim after this summary]"
     private const val RAW_CONTEXT_FOOTER = "[End raw context retention report]"
+    private const val INITIAL_TASK_HEADER = "[Original Task / Initial Instructions — Verbatim Anchor]"
+    private const val INITIAL_TASK_FOOTER = "[End Original Task Anchor]"
+    private val initialTaskAnchorPattern = Regex(
+        "${Regex.escape(INITIAL_TASK_HEADER)}\\s*(.*?)\\s*${Regex.escape(INITIAL_TASK_FOOTER)}",
+        setOf(RegexOption.DOT_MATCHES_ALL),
+    )
     /**
      * Map requests must stay bounded even when one tool returns an entire web page or file.
      * The deterministic digest below keeps the call identity and a bounded factual result in
@@ -212,6 +220,58 @@ internal object ContextCompactionPlanner {
     }
 
     /**
+     * Synthesizes a multi-chunk map pass into a single cohesive handoff so the resuming model
+     * never receives fragmented partial summaries or repeated instructions.
+     */
+    fun reduceSynthesisInstructions(): String = """
+        REDUCE / SYNTHESIS PASS — MERGE CHUNK SUMMARIES INTO ONE COHESIVE HANDOFF:
+        You are given chronological summaries from earlier chunks of one conversation. Merge them into a
+        SINGLE unified continuation handoff with no duplicate headers, no fragmented prose, and no
+        contradictions:
+        - Deduplicate repeated sections and keep the latest verified state when facts evolved across chunks.
+        - Preserve exact file paths, symbol names, commands, URLs, unresolved errors, and exact pending next steps.
+        - Output one unified summary starting with "[Summary of previous conversation]" (never multiple summary headers).
+    """.trimIndent()
+
+    /**
+     * Extracts and preserves the original user prompt / initial instructions verbatim so multi-round
+     * compaction never loses the task's founding requirements. If a prior compaction's anchor already
+     * exists in [messages], it is carried forward verbatim without re-truncation.
+     */
+    fun extractInitialTaskAnchor(
+        messages: List<UIMessage>,
+        maxTokens: Int = 1_500,
+    ): String {
+        messages.forEach { message ->
+            message.parts.filterIsInstance<UIMessagePart.Text>().forEach { part ->
+                val existing = initialTaskAnchorPattern.find(part.text)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.trim()
+                if (!existing.isNullOrBlank()) {
+                    return "$INITIAL_TASK_HEADER\n$existing\n$INITIAL_TASK_FOOTER"
+                }
+            }
+        }
+        val firstUserText = messages
+            .asSequence()
+            .filter { it.role == MessageRole.USER && !it.isSynthetic }
+            .map { msg ->
+                msg.parts.filterIsInstance<UIMessagePart.Text>()
+                    .joinToString("\n") { it.text }
+                    .trim()
+            }
+            .firstOrNull { text ->
+                text.isNotBlank() &&
+                    !text.startsWith("[Summary of previous conversation]") &&
+                    !text.startsWith("### Conversation Summary")
+            }
+            ?: return ""
+        val bounded = truncateHeadAndTailToTokenBudget(firstUserText, maxTokens.coerceAtLeast(128))
+        return "$INITIAL_TASK_HEADER\n$bounded\n$INITIAL_TASK_FOOTER"
+    }
+
+    /**
      * A compression model may still omit tool results despite an explicit instruction. Keep a
      * compact, deterministic execution ledger alongside its prose summary so the next model
      * request always contains the factual result of each completed tool call.
@@ -228,10 +288,16 @@ internal object ContextCompactionPlanner {
 
         val header = "$TOOL_HISTORY_HEADER\n"
         val remainingBudget = (maxTokens - estimateTokens(header)).coerceAtLeast(0)
-        val perRecordBudget = remainingBudget / records.size
+        val maxReadable = (remainingBudget / MIN_TOKENS_PER_TOOL_RECORD).coerceAtLeast(1)
+        val keptRecords = if (records.size > maxReadable) records.takeLast(maxReadable) else records
+        val droppedCount = records.size - keptRecords.size
+        val perRecordBudget = remainingBudget / keptRecords.size
         return buildString {
             append(header)
-            records.forEach { record ->
+            if (droppedCount > 0) {
+                appendLine("(+$droppedCount earlier tool calls omitted from ledger; see prose summary)")
+            }
+            keptRecords.forEach { record ->
                 appendLine(TOOL_RECORD_HEADER)
                 appendLine(truncateToTokenBudget(record, perRecordBudget))
                 appendLine(TOOL_RECORD_FOOTER)

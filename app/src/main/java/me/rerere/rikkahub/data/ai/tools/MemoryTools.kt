@@ -18,6 +18,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.MemoryWriteResult
+import me.rerere.rikkahub.subagent.SubAgentPromptFilter
 import java.time.Instant
 
 object MemoryToolNames {
@@ -45,6 +46,7 @@ private const val IF_VERSION_DESCRIPTION =
 fun buildMemoryTools(
     repository: MemoryRepository,
     assistantId: String,
+    subAgentMode: Boolean = false,
 ): List<Tool> = listOf(
     Tool(
         name = MemoryToolNames.READ,
@@ -71,7 +73,12 @@ fun buildMemoryTools(
             }.take(MAX_READ_PATHS)
             if (paths.isEmpty()) error("path is required")
 
-            val files = paths.associateWith { repository.getFile(assistantId, it) }
+            val (blockedPaths, allowedPaths) = if (subAgentMode) {
+                paths.partition { SubAgentPromptFilter.isOrchestratorMemoryPath(it) }
+            } else {
+                emptyList<String>() to paths
+            }
+            val files = allowedPaths.associateWith { repository.getFile(assistantId, it) }
             toolOutput {
                 put("files", buildJsonArray {
                     files.values.filterNotNull().forEach { file ->
@@ -82,6 +89,13 @@ fun buildMemoryTools(
                         })
                     }
                 })
+                if (blockedPaths.isNotEmpty()) {
+                    put("blocked", buildJsonArray {
+                        blockedPaths.forEach {
+                            add("$it (orchestrator-only memory is restricted from sub-agents)")
+                        }
+                    })
+                }
                 val notFound = files.filterValues { it == null }.keys
                 if (notFound.isNotEmpty()) {
                     put("not_found", buildJsonArray { notFound.forEach { add(it) } })
@@ -189,7 +203,12 @@ fun buildMemoryTools(
         },
         execute = { args ->
             val prefix = (args.jsonObject["path_prefix"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val files = repository.getFiles(assistantId).filter { it.path.startsWith(prefix) }
+            val files = repository.getFiles(assistantId)
+                .filter { it.path.startsWith(prefix) }
+                .let { list ->
+                    if (subAgentMode) list.filterNot { SubAgentPromptFilter.isOrchestratorMemoryPath(it.path) }
+                    else list
+                }
             toolOutput {
                 put("files", buildJsonArray {
                     files.forEach { file ->
