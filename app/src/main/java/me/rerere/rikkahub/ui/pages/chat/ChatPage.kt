@@ -68,6 +68,7 @@ import kotlinx.coroutines.launch
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.util.UpstreamContextRegistry
@@ -103,7 +104,9 @@ import me.rerere.rikkahub.subagent.SubAgentStatus
 import me.rerere.rikkahub.ui.components.ai.ChatAttachmentPickerActions
 import me.rerere.rikkahub.ui.components.ai.ChatInput
 import me.rerere.rikkahub.ui.components.ai.FilesPicker
+import me.rerere.rikkahub.ui.components.ai.ModelListSheet
 import me.rerere.rikkahub.ui.components.ai.SearchMode
+import me.rerere.rikkahub.ui.components.ai.rememberModelListState
 import me.rerere.rikkahub.data.ai.AgentMode
 import me.rerere.rikkahub.data.ai.ConversationAgentMode
 import me.rerere.rikkahub.ui.components.ai.completion.SlashCommandCompletionProvider
@@ -340,6 +343,11 @@ private fun ChatPageContent(
     val activeChatModel = conversation.chatModelId?.let { setting.findModelById(it) }
         ?: setting.getChatModelOf(conversation)
         ?: setting.getCurrentChatModel()
+    val errorModelListState = rememberModelListState(
+        modelId = activeChatModel?.id,
+        providers = setting.providers,
+        type = ModelType.CHAT,
+    )
     val allowAudioVideoAttachments =
         activeChatModel?.findProvider(setting.providers) is ProviderSetting.Google
 
@@ -597,7 +605,7 @@ private fun ChatPageContent(
                         vm.handleCompressContext(
                             additionalPrompt = "",
                             targetTokens = setting.getContextCompactionTargetTokens(
-                                setting.getCompactionContextLength(currentChatModel),
+                                setting.getCompactionContextLength(activeChatModel),
                             ),
                             keepRecentMessages = 32,
                         ).await().fold(
@@ -625,6 +633,10 @@ private fun ChatPageContent(
                         vm.handleMessageSend(listOf(UIMessagePart.Text("Continue")))
                     }
                 },
+                onChangeModelError = {
+                    errorModelListState.open()
+                },
+                pauseErrorAutoDismiss = errorModelListState.visible,
                 onRegenerate = {
                     vm.regenerateAtMessage(it)
                 },
@@ -706,6 +718,25 @@ private fun ChatPageContent(
                 onDismiss = { showFilesSheet = false },
             )
         }
+
+        ModelListSheet(
+            state = errorModelListState,
+            onSelect = { selectedModel ->
+                if (conversation.title.startsWith("[Sub-agent")) {
+                    vm.updateConversation(
+                        conversation.copy(
+                            chatModelId = selectedModel.id,
+                            config = conversation.config?.copy(chatModelId = selectedModel.id),
+                        )
+                    )
+                    vm.saveConversationAsync()
+                } else {
+                    vm.setChatModel(assistant, selectedModel)
+                }
+                val label = selectedModel.displayName.ifBlank { selectedModel.modelId }
+                toaster.show("Switched model to $label", type = ToastType.Success)
+            },
+        )
 
         if (showInspectorSheet) {
             ChatHarnessInspectorSheet(

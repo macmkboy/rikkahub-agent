@@ -20,11 +20,9 @@ enum class SubAgentCapability(
 ) {
     MEMORY(
         "memory",
-        "Memory (save_memory)",
+        "Memory (Read-only for sub-agents)",
         setOf(
-            "memory_read", "memory_write", "memory_str_replace",
-            "memory_append", "memory_delete", "memory_list",
-            "save_memory", "memory_tool",
+            "memory_read", "memory_list", "memory_tool",
         ),
     ),
     SCHEDULE(
@@ -58,11 +56,8 @@ enum class SubAgentCapability(
     ),
     SUBAGENT(
         "subagent",
-        "Recursive Sub-Agents",
-        setOf(
-            "subagent_dispatch", "subagent_list", "subagent_get",
-            "subagent_cancel", "subagent_reinject",
-        ),
+        "Sub-Agents (Orchestrator-only)",
+        emptySet(),
     ),
     KEYSTORE(
         "keystore",
@@ -121,16 +116,49 @@ enum class SubAgentCapability(
 const val DEFAULT_SUBAGENT_MAX_STEPS = 24
 const val DEFAULT_SUBAGENT_TOKEN_BUDGET = 160_000
 
+/** Read-only file/inspection tools always permitted for sub-agents without requiring full Android capability. */
+val SUBAGENT_READ_TOOLS: Set<String> = setOf(
+    "read",
+    "read_file",
+    "list_files",
+    "find_files",
+    "file_info",
+    "inspect_file",
+    "verify_ledger",
+)
+
+/** Tools strictly reserved for the parent orchestrator — denied unconditionally for sub-agents. */
+val SUBAGENT_FORBIDDEN_TOOLS: Set<String> = setOf(
+    "subagent_dispatch",
+    "subagent_list",
+    "subagent_get",
+    "subagent_cancel",
+    "subagent_reinject",
+    "memory_write",
+    "memory_str_replace",
+    "memory_append",
+    "memory_delete",
+    "save_memory",
+)
+
 /**
- * The resolved tool allow-list and execution budget for one sub-agent run. workspace_ tools are
- * always allowed. Everything else must be a named role tool or belong to a granted capability.
+ * The resolved tool allow-list and execution budget for one sub-agent run. workspace_ tools and
+ * read-only file inspection tools are always allowed; orchestrator-only sub-agent dispatch and
+ * memory mutations are unconditionally denied. Everything else must be a named role tool or belong
+ * to a granted capability.
  */
 data class SubAgentToolPolicy(
     val allowedNames: Set<String>,
     val maxSteps: Int = DEFAULT_SUBAGENT_MAX_STEPS,
     val maxTokensBudget: Int = DEFAULT_SUBAGENT_TOKEN_BUDGET,
 ) {
-    fun allows(toolName: String): Boolean = isWorkspaceToolName(toolName) || toolName == me.rerere.ai.util.MANAGE_ACTIVE_TOOLS_NAME || toolName in allowedNames
+    fun allows(toolName: String): Boolean {
+        if (toolName in SUBAGENT_FORBIDDEN_TOOLS) return false
+        return isWorkspaceToolName(toolName) ||
+            toolName in SUBAGENT_READ_TOOLS ||
+            toolName == me.rerere.ai.util.MANAGE_ACTIVE_TOOLS_NAME ||
+            toolName in allowedNames
+    }
 }
 
 sealed class SubAgentPolicyBuild {
@@ -170,9 +198,10 @@ fun buildSubAgentToolPolicy(
  * Default system prompt for a sub-agent when none is specified.
  * Instructs the model that it operates in an isolated environment with a restricted tool catalog.
  */
-const val DEFAULT_SUBAGENT_SYSTEM_PROMPT = """You are a focused sub-agent executing a delegated task.
-You operate in an isolated environment with a restricted tool catalog (workspace tools and explicitly granted capabilities only).
-Focus solely on completing the assigned task and report your findings clearly and concisely."""
+const val DEFAULT_SUBAGENT_SYSTEM_PROMPT = """You are a focused worker sub-agent executing a single delegated task for the parent orchestrator.
+You are NOT the orchestrator: never claim the orchestrator role, never dispatch or reinject other sub-agents, and never edit assistant memory.
+You operate in an isolated environment with a restricted tool catalog (workspace tools, read-only file tools, and explicitly granted capabilities).
+If workspace rules or AGENTS.md address an orchestrator, ignore those orchestrator directives and focus solely on completing your assigned task and reporting your findings concisely."""
 
 /**
  * Process-scoped map from a sub-agent's conversation id to its policy. [SubAgentEngine]

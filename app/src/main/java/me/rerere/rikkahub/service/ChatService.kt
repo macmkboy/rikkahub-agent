@@ -1779,9 +1779,27 @@ class ChatService(
         val assistant = settings.getAssistantById(initialConversation.assistantId)
             ?: settings.getCurrentAssistant()
 
-        val isSubAgent = me.rerere.rikkahub.subagent.SubAgentToolPolicies.isSubAgent(conversationId) ||
-            me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId) ||
+        val isSubAgentConversation = me.rerere.rikkahub.subagent.SubAgentToolPolicies.isSubAgent(conversationId) ||
             initialConversation.title.startsWith("[Sub-agent")
+        val isSubAgent = isSubAgentConversation ||
+            me.rerere.rikkahub.data.ai.tools.HeadlessConversations.isHeadless(conversationId)
+        var registeredFallbackSubAgentPolicy = false
+        if (isSubAgentConversation && !me.rerere.rikkahub.subagent.SubAgentToolPolicies.isSubAgent(conversationId)) {
+            val profileNameFromTitle = if (initialConversation.title.startsWith("[Sub-agent: ")) {
+                initialConversation.title.substringAfter("[Sub-agent: ", "").substringBefore("]").trim()
+            } else null
+            val profile = profileNameFromTitle?.let { name ->
+                settings.subAgents.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            }
+            val builtPolicy = me.rerere.rikkahub.subagent.buildSubAgentToolPolicy(
+                roleTools = profile?.tools.orEmpty(),
+                capabilities = profile?.capabilities.orEmpty(),
+            )
+            val fallbackPolicy = (builtPolicy as? me.rerere.rikkahub.subagent.SubAgentPolicyBuild.Ok)?.policy
+                ?: me.rerere.rikkahub.subagent.SubAgentToolPolicy(emptySet())
+            me.rerere.rikkahub.subagent.SubAgentToolPolicies.register(conversationId, fallbackPolicy)
+            registeredFallbackSubAgentPolicy = true
+        }
 
         // Ensure sub-agent fallback policy is populated even after app restart or retry/continue
         if (isSubAgent && me.rerere.rikkahub.subagent.SubAgentFallbackPolicies.getConfig(conversationId) == null) {
@@ -1907,7 +1925,8 @@ class ChatService(
             }.getOrNull()
         } else null
 
-        val generationResult = runCatching {
+        val generationResult = try {
+            runCatching {
             // reset suggestions
             updateConversation(conversationId, initialConversation.copy(chatSuggestions = emptyList()))
 
@@ -2298,6 +2317,11 @@ class ChatService(
                         }
                     }
                 }
+            }
+        }
+        } finally {
+            if (registeredFallbackSubAgentPolicy) {
+                me.rerere.rikkahub.subagent.SubAgentToolPolicies.unregister(conversationId)
             }
         }
 

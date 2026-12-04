@@ -329,12 +329,15 @@ private fun SubAgentProfileCard(
                             }
                         }
                     }
-                    if (profile.capabilities.isNotEmpty() || profile.tools.isNotEmpty()) {
+                    val visibleCapabilities = profile.capabilities.filter {
+                        !it.equals(SubAgentCapability.SUBAGENT.wire, ignoreCase = true)
+                    }
+                    if (visibleCapabilities.isNotEmpty() || profile.tools.isNotEmpty()) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            profile.capabilities.forEach { cap ->
+                            visibleCapabilities.forEach { cap ->
                                 val capTitle = SubAgentCapability.fromWire(cap)?.displayName ?: cap
                                 Tag(type = TagType.INFO) { Text(capTitle) }
                             }
@@ -558,7 +561,10 @@ private fun SubAgentProfileEditSheet(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            SubAgentCapability.entries.chunked(2).forEach { rowCaps ->
+                            SubAgentCapability.entries
+                                .filter { it != SubAgentCapability.SUBAGENT }
+                                .chunked(2)
+                                .forEach { rowCaps ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),

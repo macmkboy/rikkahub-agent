@@ -19,10 +19,17 @@ class SubAgentToolPolicyTest {
         assertTrue("policy build must succeed", build is SubAgentPolicyBuild.Ok)
         val policy = (build as SubAgentPolicyBuild.Ok).policy
 
-        // Workspace tools always permitted
+        // Workspace tools & read-only file inspection tools always permitted
         assertTrue(policy.allows("workspace_read_file"))
         assertTrue(policy.allows("workspace_write_file"))
         assertTrue(policy.allows("workspace_shell"))
+        assertTrue(policy.allows("read"))
+        assertTrue(policy.allows("read_file"))
+        assertTrue(policy.allows("list_files"))
+        assertTrue(policy.allows("find_files"))
+        assertTrue(policy.allows("file_info"))
+        assertTrue(policy.allows("inspect_file"))
+        assertTrue(policy.allows("verify_ledger"))
 
         // Explicit role tools permitted
         assertTrue(policy.allows("custom_lookup"))
@@ -48,8 +55,15 @@ class SubAgentToolPolicyTest {
         assertTrue(build is SubAgentPolicyBuild.Ok)
         val policy = (build as SubAgentPolicyBuild.Ok).policy
 
-        // Granted
+        // Granted (memory is read-only for sub-agents)
         assertTrue(policy.allows("memory_tool"))
+        assertTrue(policy.allows("memory_read"))
+        assertTrue(policy.allows("memory_list"))
+        assertFalse("memory_write must never be allowed for sub-agents", policy.allows("memory_write"))
+        assertFalse("memory_str_replace must never be allowed for sub-agents", policy.allows("memory_str_replace"))
+        assertFalse("memory_append must never be allowed for sub-agents", policy.allows("memory_append"))
+        assertFalse("memory_delete must never be allowed for sub-agents", policy.allows("memory_delete"))
+        assertFalse("save_memory must never be allowed for sub-agents", policy.allows("save_memory"))
         assertTrue(policy.allows("ssh_exec"))
         assertTrue(policy.allows("ssh_upload"))
         assertTrue(policy.allows("keystore_generate_key"))
@@ -118,12 +132,12 @@ class SubAgentToolPolicyTest {
         assertTrue(policy.allows("web_fetch"))
         assertTrue(policy.allows("web_extract"))
 
-        // SubAgent recursive tools
-        assertTrue(policy.allows("subagent_dispatch"))
-        assertTrue(policy.allows("subagent_list"))
-        assertTrue(policy.allows("subagent_get"))
-        assertTrue(policy.allows("subagent_cancel"))
-        assertTrue(policy.allows("subagent_reinject"))
+        // SubAgent orchestration tools remain unconditionally denied even if requested
+        assertFalse(policy.allows("subagent_dispatch"))
+        assertFalse(policy.allows("subagent_list"))
+        assertFalse(policy.allows("subagent_get"))
+        assertFalse(policy.allows("subagent_cancel"))
+        assertFalse(policy.allows("subagent_reinject"))
 
         // Schedule & workflow tools
         assertTrue(policy.allows("schedule_job"))
@@ -134,5 +148,23 @@ class SubAgentToolPolicyTest {
         assertFalse(policy.allows("keystore_sign"))
         assertFalse(policy.allows("ssh_exec"))
         assertFalse(policy.allows("tap"))
+    }
+
+    @Test
+    fun `explicit roleTools cannot bypass forbidden subagent orchestration or memory write blocks`() {
+        val build = buildSubAgentToolPolicy(
+            roleTools = listOf("subagent_dispatch", "subagent_reinject", "memory_write", "save_memory"),
+            capabilities = listOf("subagent", "memory"),
+        )
+        assertTrue(build is SubAgentPolicyBuild.Ok)
+        val policy = (build as SubAgentPolicyBuild.Ok).policy
+
+        assertFalse(policy.allows("subagent_dispatch"))
+        assertFalse(policy.allows("subagent_reinject"))
+        assertFalse(policy.allows("memory_write"))
+        assertFalse(policy.allows("memory_str_replace"))
+        assertFalse(policy.allows("memory_append"))
+        assertFalse(policy.allows("memory_delete"))
+        assertFalse(policy.allows("save_memory"))
     }
 }

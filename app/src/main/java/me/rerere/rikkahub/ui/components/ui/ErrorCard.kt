@@ -9,6 +9,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -60,6 +62,8 @@ fun ErrorCardsDisplay(
     modifier: Modifier = Modifier,
     onCompactAndRetry: ((Uuid) -> Unit)? = null,
     onRetryLastTurn: ((Uuid) -> Unit)? = null,
+    onChangeModel: ((Uuid) -> Unit)? = null,
+    pauseAutoDismiss: Boolean = false,
 ) {
     AnimatedVisibility(
         visible = errors.isNotEmpty(),
@@ -105,12 +109,15 @@ fun ErrorCardsDisplay(
                     onDismiss = { onDismissError(error.id) },
                     onCompactAndRetry = onCompactAndRetry?.let { action -> { action(error.id) } },
                     onRetryLastTurn = onRetryLastTurn?.let { action -> { action(error.id) } },
+                    onChangeModel = onChangeModel?.let { action -> { action(error.id) } },
+                    pauseAutoDismiss = pauseAutoDismiss,
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ErrorCard(
     error: ChatError,
@@ -118,6 +125,8 @@ fun ErrorCard(
     modifier: Modifier = Modifier,
     onCompactAndRetry: (() -> Unit)? = null,
     onRetryLastTurn: (() -> Unit)? = null,
+    onChangeModel: (() -> Unit)? = null,
+    pauseAutoDismiss: Boolean = false,
 ) {
     val clipboard = LocalClipboard.current
     val navController = LocalNavController.current
@@ -148,11 +157,13 @@ fun ErrorCard(
         rawMessage.contains("maximum context", ignoreCase = true) ||
         rawMessage.contains("compressed summary", ignoreCase = true) ||
         (error.title?.contains("compression", ignoreCase = true) == true)
-    val hasActionChips = (isContextOrCompressionError && onCompactAndRetry != null) || onRetryLastTurn != null
+    val hasActionChips = (isContextOrCompressionError && onCompactAndRetry != null) ||
+        onRetryLastTurn != null ||
+        onChangeModel != null
 
-    // Actionable or user-expanded errors stay visible longer (never dismiss while expanded)
-    LaunchedEffect(error.id, hasActionChips, isExpanded) {
-        if (!isExpanded) {
+    // Actionable or user-expanded errors stay visible longer (never dismiss while expanded or paused)
+    LaunchedEffect(error.id, hasActionChips, isExpanded, pauseAutoDismiss) {
+        if (!isExpanded && !pauseAutoDismiss) {
             delay(if (hasActionChips) 12_000L else 5_000L)
             onDismiss()
         }
@@ -289,10 +300,10 @@ fun ErrorCard(
             }
 
             if (hasActionChips) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (onCompactAndRetry != null) {
                         Surface(
@@ -316,6 +327,20 @@ fun ErrorCard(
                         ) {
                             Text(
                                 text = "🔄 Retry",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    if (onChangeModel != null) {
+                        Surface(
+                            onClick = onChangeModel,
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                        ) {
+                            Text(
+                                text = "⇄ Change Model",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

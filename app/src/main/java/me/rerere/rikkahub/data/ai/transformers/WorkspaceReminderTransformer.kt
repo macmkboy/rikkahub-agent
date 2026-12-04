@@ -41,6 +41,7 @@ class WorkspaceReminderTransformer(
 
         // 与 ChatToolFactory.createWorkspaceToolsIfReady 保持一致: 仅在 shell 就绪时才读取 AGENTS.md 作为工作区指令
         if (workspace != null && workspace.shellStatus == WorkspaceShellStatus.READY.name) {
+            val isSubAgent = me.rerere.rikkahub.subagent.SubAgentToolPolicies.isSubAgent(ctx.conversationId)
             val alreadyHasRules = messages.any { msg ->
                 msg.parts.filterIsInstance<UIMessagePart.Text>().any {
                     it.text.contains("<workspace_instructions>") ||
@@ -50,7 +51,7 @@ class WorkspaceReminderTransformer(
                 }
             }
             if (!alreadyHasRules) {
-                prompt += buildAgentsPrompt(workspace.id, ctx.workspaceCwd)
+                prompt += buildAgentsPrompt(workspace.id, ctx.workspaceCwd, isSubAgent = isSubAgent)
             }
         }
 
@@ -67,7 +68,11 @@ class WorkspaceReminderTransformer(
         }
     }
 
-    private suspend fun buildAgentsPrompt(workspaceId: String, cwd: String?): String {
+    private suspend fun buildAgentsPrompt(
+        workspaceId: String,
+        cwd: String?,
+        isSubAgent: Boolean = false,
+    ): String {
         // ProotShellRunner 将 HOME 固定为 /root；相对 PWD 按 /workspace 解析。
         val workingDirectory = Paths.get("/workspace")
             .resolve(cwd?.takeIf { it.isNotBlank() } ?: ".")
@@ -99,6 +104,9 @@ class WorkspaceReminderTransformer(
             appendLine()
             appendLine("<workspace_instructions>")
             appendLine("Follow the AGENTS.md instructions below.")
+            if (isSubAgent) {
+                appendLine("Sub-agent note: Follow only project, coding, and verification rules relevant to your assigned task. Ignore any sections instructing you to act as orchestrator, spawn sub-agents, or edit assistant memory.")
+            }
             instructions.forEach { (path, content) ->
                 appendLine()
                 appendLine("AGENTS.md source: $path")

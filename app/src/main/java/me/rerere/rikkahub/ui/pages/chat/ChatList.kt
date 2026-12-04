@@ -130,6 +130,8 @@ fun ChatList(
     onClearAllErrors: () -> Unit = {},
     onCompactAndRetryError: ((Uuid) -> Unit)? = null,
     onRetryLastTurnError: ((Uuid) -> Unit)? = null,
+    onChangeModelError: ((Uuid) -> Unit)? = null,
+    pauseErrorAutoDismiss: Boolean = false,
     onRegenerate: (UIMessage) -> Unit = {},
     onEdit: (UIMessage) -> Unit = {},
     onForkMessage: (UIMessage) -> Unit = {},
@@ -179,6 +181,8 @@ fun ChatList(
                 onClearAllErrors = onClearAllErrors,
                 onCompactAndRetryError = onCompactAndRetryError,
                 onRetryLastTurnError = onRetryLastTurnError,
+                onChangeModelError = onChangeModelError,
+                pauseErrorAutoDismiss = pauseErrorAutoDismiss,
                 onRegenerate = onRegenerate,
                 onEdit = onEdit,
                 onForkMessage = onForkMessage,
@@ -216,6 +220,8 @@ private fun ChatListNormal(
     onClearAllErrors: () -> Unit,
     onCompactAndRetryError: ((Uuid) -> Unit)? = null,
     onRetryLastTurnError: ((Uuid) -> Unit)? = null,
+    onChangeModelError: ((Uuid) -> Unit)? = null,
+    pauseErrorAutoDismiss: Boolean = false,
     onRegenerate: (UIMessage) -> Unit,
     onEdit: (UIMessage) -> Unit,
     onForkMessage: (UIMessage) -> Unit,
@@ -495,6 +501,8 @@ private fun ChatListNormal(
                 onClearAllErrors = onClearAllErrors,
                 onCompactAndRetry = onCompactAndRetryError,
                 onRetryLastTurn = onRetryLastTurnError,
+                onChangeModel = onChangeModelError,
+                pauseAutoDismiss = pauseErrorAutoDismiss,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .zIndex(5f)

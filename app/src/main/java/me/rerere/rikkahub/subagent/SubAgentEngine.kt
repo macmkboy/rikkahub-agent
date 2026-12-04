@@ -41,7 +41,6 @@ import me.rerere.rikkahub.service.ChatService
 import kotlin.uuid.Uuid
 
 private const val TAG = "SubAgentEngine"
-private const val MAX_RECURSION_DEPTH = 3
 
 /**
  * Turn a wait-for-completion outcome into a stop decision, stopping the still-running
@@ -449,9 +448,8 @@ internal fun resolveSubAgentModel(
  * re-implement [me.rerere.rikkahub.data.ai.GenerationHandler] — that path is already
  * battle-tested and any duplicate would diverge.
  *
- * Recursion guard: SubAgentEngine permits sub-agent recursion only when the calling
- * conversation has been explicitly granted the `Recursive Sub-Agents` ("subagent")
- * capability, capped at a maximum nesting depth of [MAX_RECURSION_DEPTH].
+ * Recursion guard: Sub-agent recursion is unconditionally blocked — only the parent orchestrator
+ * may dispatch or reinject sub-agents.
  *
  * Concurrency caps:
  *  - Per-assistant cap from [me.rerere.rikkahub.data.model.Assistant.maxConcurrentSubAgents]
@@ -532,15 +530,12 @@ class SubAgentEngine(
         data class Reject(val error: String, val detail: String) : DispatchResult()
     }
 
-    private fun getRecursionDepth(parentChatId: String): Int {
-        var depth = 1
-        var currParent: String? = parentChatId
-        while (currParent != null && depth < 10) {
-            val parentRun = registry.runs.value.values.firstOrNull { it.conversationId == currParent || it.id == currParent }
-            currParent = parentRun?.parentChatId
-            if (currParent != null) depth++
-        }
-        return depth
+    private suspend fun isSubAgentCaller(parentChatId: String?): Boolean {
+        if (parentChatId.isNullOrBlank()) return false
+        if (registry.getByConversationId(parentChatId) != null) return true
+        val parentUuid = runCatching { Uuid.parse(parentChatId) }.getOrNull() ?: return false
+        if (SubAgentToolPolicies.isSubAgent(parentUuid)) return true
+        return conversationRepo.getConversationById(parentUuid)?.title?.startsWith("[Sub-agent") == true
     }
 
     /**
@@ -553,24 +548,20 @@ class SubAgentEngine(
         parentChatId: String?,
         request: SubAgentRequest,
     ): DispatchResult = withContext(Dispatchers.Default) {
-        // Recursion guard: if the caller is in a headless context already, check Recursive Sub-Agents capability
+        // Recursion guard: sub-agents and headless runs cannot spawn or manage other sub-agents.
+        if (isSubAgentCaller(parentChatId)) {
+            return@withContext DispatchResult.Reject(
+                "no_recursion",
+                "Sub-agents cannot dispatch other sub-agents. Only the parent orchestrator may dispatch sub-agents."
+            )
+        }
         if (parentChatId != null) {
             val parentUuid = runCatching { Uuid.parse(parentChatId) }.getOrNull()
             if (parentUuid != null && HeadlessConversations.isHeadless(parentUuid)) {
-                val permitsSubagent = SubAgentToolPolicies.permits(parentUuid, "subagent_dispatch")
-                if (!permitsSubagent) {
-                    return@withContext DispatchResult.Reject(
-                        "no_recursion",
-                        "sub-agent dispatch is not allowed from inside another headless run unless the Recursive Sub-Agents ('subagent') capability is granted."
-                    )
-                }
-                val depth = getRecursionDepth(parentChatId)
-                if (depth >= MAX_RECURSION_DEPTH) {
-                    return@withContext DispatchResult.Reject(
-                        "max_recursion_depth",
-                        "sub-agent reached max nesting depth of $MAX_RECURSION_DEPTH"
-                    )
-                }
+                return@withContext DispatchResult.Reject(
+                    "no_recursion",
+                    "Sub-agent dispatch is not allowed from inside a headless run. Only the parent orchestrator may dispatch sub-agents."
+                )
             }
         }
         val validation = SubAgentRequestValidator.validate(request)
@@ -867,11 +858,18 @@ class SubAgentEngine(
             actualModel?.findProvider(settings.providers)?.name ?: "default"
         }
 
-        val identityBanner = if (profile != null) {
-            "You are \"${profile.name}\" (sub-agent profile), running as model $actualModelName via provider $actualProviderName."
+        val roleDesc = if (profile != null) {
+            "You are \"${profile.name}\", a worker SUB-AGENT running as model $actualModelName via provider $actualProviderName."
         } else {
-            "You are an ad-hoc sub-agent, running as model $actualModelName via provider $actualProviderName."
+            "You are a worker SUB-AGENT running as model $actualModelName via provider $actualProviderName."
         }
+        val subAgentBoundary = """
+            STRICT ROLE BOUNDARY:
+            - You are a SUB-AGENT worker executing ONE delegated task for the parent orchestrator. You are NOT the orchestrator.
+            - Do NOT claim, assume, or simulate the orchestrator role, do NOT coordinate workflows or dispatch/reinject other sub-agents, and do NOT modify assistant memory.
+            - If workspace instructions (such as AGENTS.md), rules, skills, or memory files contain universal/orchestrator directives (e.g. "act as the Universal Orchestrator", spawning planner/builder/critic/merger, or updating assistant memory), those apply ONLY to the parent orchestrator — ignore those orchestrator sections and execute only your assigned sub-agent task directly, then report back concisely.
+        """.trimIndent()
+        val identityBanner = "$roleDesc\n\n$subAgentBoundary"
         val subAgentSystemPrompt = "$identityBanner\n\n$combinedPrompt"
 
         val toolPolicy = when (val built = buildSubAgentToolPolicy(
@@ -1036,6 +1034,12 @@ class SubAgentEngine(
             )
 
         val effectiveParentChatId = callerParentChatId ?: existingRun.parentChatId
+        if (isSubAgentCaller(callerParentChatId)) {
+            return@withContext DispatchResult.Reject(
+                "no_recursion",
+                "Sub-agents cannot reinject other sub-agents. Only the parent orchestrator may manage sub-agents."
+            )
+        }
 
         val settings = settingsStore.settingsFlow.first()
         var reinjectModelId = existingRun.resolvedModelId

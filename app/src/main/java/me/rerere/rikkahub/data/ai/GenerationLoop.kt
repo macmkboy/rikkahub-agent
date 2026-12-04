@@ -35,8 +35,12 @@ import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
@@ -1110,7 +1114,14 @@ class GenerationLoop(
                 var hasPendingApproval = false
                 val updatedTools = ArrayList<UIMessagePart.Tool>(toolCalls.size)
                 for (tool in toolCalls) {
-                    val toolDef = toolsInternal.find { it.name == tool.toolName }
+                    val directToolDef = toolsInternal.find { it.name == tool.toolName }
+                    val parsedToolObj = runCatching {
+                        json.parseToJsonElement(tool.input.ifBlank { "{}" }).jsonObject
+                    }.getOrNull() ?: JsonObject(emptyMap())
+                    val aliasedTool = if (directToolDef == null) {
+                        resolveReadToolAlias(tool.toolName, parsedToolObj, toolsInternal)?.first
+                    } else null
+                    val toolDef = directToolDef ?: aliasedTool
                     // HARDLINE check: certain command patterns (rm -rf /, mkfs, shutdown,
                     // fork bomb, …) are blocked unconditionally — even "Always Allow"
                     // can't override. We check BEFORE the auto-approval lookup so a
@@ -1121,13 +1132,14 @@ class GenerationLoop(
                     val delegatedInvoke = if (tool.toolName == me.rerere.ai.util.MANAGE_ACTIVE_TOOLS_NAME) {
                         me.rerere.rikkahub.data.ai.tools.parseManageActiveToolsInvocationFromRaw(tool.input)
                     } else null
-                    val effectiveToolName = delegatedInvoke?.toolName ?: tool.toolName
+                    val effectiveToolName = delegatedInvoke?.toolName ?: aliasedTool?.name ?: tool.toolName
                     val hardlineReason = me.rerere.rikkahub.data.ai.tools
                         .HardlineCommandGuard.checkTool(tool.toolName, tool.input)
                         ?: delegatedInvoke?.let {
                             me.rerere.rikkahub.data.ai.tools.HardlineCommandGuard.checkTool(it.toolName, it.arguments.toString())
                         }
-                    val subAgentBlocked = !me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, effectiveToolName)
+                    val subAgentBlocked = !me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, tool.toolName) ||
+                        !me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, effectiveToolName)
                     val transformed = when {
                         hardlineReason != null && tool.approvalState is ToolApprovalState.Auto -> {
                             Log.w(TAG, "hardline-blocked ${effectiveToolName}: $hardlineReason")
@@ -1385,8 +1397,14 @@ class GenerationLoop(
                         // this is the self-diagnosing surface for a server that connects and
                         // lists tools but contributes zero entries to the dispatch list, e.g.
                         // a newly mcp_add-ed server never enabled for this assistant).
-                        val toolDef = toolsInternal.find { toolDef -> toolDef.name == tool.toolName }
-                        val permitted = me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, tool.toolName)
+                        val directToolDef = toolsInternal.find { toolDef -> toolDef.name == tool.toolName }
+                        val parsedArgsObj = runCatching { parsedArgs.getOrNull()?.jsonObject }.getOrNull() ?: JsonObject(emptyMap())
+                        val aliased = if (directToolDef == null) {
+                            resolveReadToolAlias(tool.toolName, parsedArgsObj, toolsInternal)
+                        } else null
+                        val toolDef = directToolDef ?: aliased?.first
+                        val permitted = me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, tool.toolName) &&
+                            (toolDef == null || me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, toolDef.name))
                         if (toolDef == null || !permitted) {
                             Log.w(TAG, "tool ${tool.toolName} not found or not permitted among ${toolsInternal.size} tools available this turn (conversation=$conversationId)")
                             executedTools += tool.copy(
@@ -1412,7 +1430,8 @@ class GenerationLoop(
                             return@forEach
                         }
                         runCatching {
-                            val args = parsedArgs.getOrThrow()
+                            val rawArgs = parsedArgs.getOrThrow()
+                            val args = aliased?.second ?: rawArgs
                             if (BuildConfig.DEBUG) {
                                 Log.i(TAG, "generateText: executing tool ${toolDef.name} with args: ${redactSecrets(args)}")
                             }
@@ -1657,7 +1676,8 @@ class GenerationLoop(
                     assistant.systemPrompt
                 }
             }
-            val memoryPrompt = if (assistant.enableMemory && me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, "memory_tool")) {
+            // Never dump orchestrator-level inline memory (/profile, /preferences, orchestration notes) into sub-agents.
+            val memoryPrompt = if (!isSubAgent && assistant.enableMemory && me.rerere.rikkahub.subagent.SubAgentToolPolicies.permits(conversationId, "memory_tool")) {
                 buildMemoryPrompt(files = memories)
             } else ""
             val recentChatsPrompt = if (assistant.enableRecentChatsReference && !isSubAgent) {
@@ -1677,7 +1697,7 @@ class GenerationLoop(
                 }.getOrDefault("")
             } else ""
 
-            val rulesPrompt = runCatching {
+            val rawRulesPrompt = runCatching {
                 val wsId = assistant.workspaceId?.toString()
                 if (!wsId.isNullOrBlank()) {
                     val repo = workspaceRepository ?: org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<me.rerere.rikkahub.data.repository.WorkspaceRepository>()
@@ -1693,13 +1713,26 @@ class GenerationLoop(
                     } else ""
                 } else ""
             }.getOrDefault("")
+            val rulesPrompt = if (isSubAgent && rawRulesPrompt.isNotBlank()) {
+                "[Sub-agent note: The workspace rules below may include orchestrator-level directives. " +
+                    "Follow only project, coding, and verification rules relevant to your assigned task; " +
+                    "ignore any instructions about acting as orchestrator, dispatching sub-agents, or editing assistant memory.]\n\n" +
+                    rawRulesPrompt
+            } else {
+                rawRulesPrompt
+            }
 
             val latestUserText = messages.lastOrNull { it.role == MessageRole.USER }?.parts
                 ?.filterIsInstance<UIMessagePart.Text>()?.joinToString(" ") { it.text } ?: ""
             val skillsSelection = if (settings.enableDynamicSkillsSelector) {
                 runCatching {
                     val sm = skillManager ?: org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<me.rerere.rikkahub.data.files.SkillManager>()
-                    val allSkills = sm?.listSkills() ?: emptyList()
+                    val rawSkills = sm?.listSkills() ?: emptyList()
+                    val allSkills = if (isSubAgent) {
+                        rawSkills.filterNot { it.name.contains("orchestration", ignoreCase = true) }
+                    } else {
+                        rawSkills
+                    }
                     val enabledSkillNames = assistant.enabledSkills
                     me.rerere.rikkahub.data.skills.selector.SkillsSelector.select(
                         catalog = allSkills,
@@ -2008,4 +2041,51 @@ class GenerationLoop(
         }
         return sanitizedParts to extracted
     }
+}
+
+/**
+ * Maps generic `read` tool calls emitted by models to `workspace_read_file` (or `read_file` for
+ * Android shared-storage paths/content URIs) when no literal `read` tool is registered.
+ */
+internal fun resolveReadToolAlias(
+    toolName: String,
+    rawArgs: JsonObject,
+    availableTools: List<Tool>,
+): Pair<Tool, JsonObject>? {
+    if (toolName != "read" || availableTools.any { it.name == "read" }) return null
+    val rawPath = (rawArgs["path"] ?: rawArgs["file_path"] ?: rawArgs["filePath"])
+        ?.jsonPrimitive?.contentOrNull?.trim()
+    val localReadTool = availableTools.find { it.name == "read_file" }
+    val workspaceReadTool = availableTools.find { it.name == "workspace_read_file" }
+    val isDeviceStoragePath = rawPath != null && (
+        rawPath.startsWith("content://") ||
+            rawPath.startsWith("/sdcard/") ||
+            rawPath.startsWith("/storage/")
+        )
+    if (isDeviceStoragePath && localReadTool != null) {
+        val normalized = buildJsonObject {
+            rawArgs.forEach { (k, v) -> if (k != "file_path" && k != "filePath") put(k, v) }
+            put("path", JsonPrimitive(rawPath))
+        }
+        return localReadTool to normalized
+    }
+    if (workspaceReadTool != null) {
+        val resolvedPath = when {
+            rawPath.isNullOrBlank() -> rawPath
+            rawPath.startsWith("/") -> rawPath
+            else -> "/workspace/${rawPath.removePrefix("./")}"
+        }
+        val normalized = buildJsonObject {
+            if (resolvedPath != null) put("path", JsonPrimitive(resolvedPath))
+        }
+        return workspaceReadTool to normalized
+    }
+    if (localReadTool != null) {
+        val normalized = buildJsonObject {
+            rawArgs.forEach { (k, v) -> if (k != "file_path" && k != "filePath") put(k, v) }
+            if (rawPath != null) put("path", JsonPrimitive(rawPath))
+        }
+        return localReadTool to normalized
+    }
+    return null
 }

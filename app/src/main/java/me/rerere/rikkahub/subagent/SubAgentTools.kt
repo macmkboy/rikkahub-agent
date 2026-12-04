@@ -256,9 +256,9 @@ fun subagentDispatchTool(
                         put("items", buildJsonObject { put("type", "string") })
                         put(
                             "description",
-                            "Opt-in capability categories. Sub-agents get ONLY workspace tools plus " +
-                                "the explicit `tools` list by default. Grant more with any of: " +
-                                SubAgentCapability.entries.joinToString(", ") { it.wire } + ".",
+                            "Opt-in capability categories. Sub-agents get ONLY workspace tools, read-only " +
+                                "file inspection tools, and the explicit `tools` list by default. Grant more with any of: " +
+                                SubAgentCapability.entries.filter { it != SubAgentCapability.SUBAGENT }.joinToString(", ") { it.wire } + ".",
                         )
                     })
                 },
@@ -267,17 +267,13 @@ fun subagentDispatchTool(
         },
         needsApproval = { true },
         execute = { args ->
-            // Recursion guard — refuse the dispatch if the caller is itself a headless run
-            // UNLESS it has explicitly been granted the Recursive Sub-Agents ('subagent') capability.
-            if (callerContext.isHeadless) {
-                val callerConvUuid = callerContext.callerConversationId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
-                val permitsSubagent = SubAgentToolPolicies.permits(callerConvUuid, "subagent_dispatch")
-                if (!permitsSubagent) {
-                    return@Tool errEnv(
-                        "no_recursion",
-                        "sub-agent dispatch is not allowed from inside a headless run (cron / workflow / sub-agent / external automation) unless the Recursive Sub-Agents ('subagent') capability is granted.",
-                    )
-                }
+            // Recursion guard — refuse dispatch from any sub-agent or headless run (orchestrator-only).
+            val callerConvUuid = callerContext.callerConversationId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+            if (callerContext.isHeadless || SubAgentToolPolicies.isSubAgent(callerConvUuid)) {
+                return@Tool errEnv(
+                    "no_recursion",
+                    "Sub-agents cannot dispatch other sub-agents. Only the parent orchestrator may dispatch sub-agents.",
+                )
             }
             val params = args.jsonObject
             val task = params["task"]?.jsonPrimitive?.contentOrNull
@@ -439,6 +435,13 @@ fun subagentReinjectTool(
     },
     needsApproval = { true },
     execute = { args ->
+        val callerConvUuid = callerContext.callerConversationId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+        if (callerContext.isHeadless || SubAgentToolPolicies.isSubAgent(callerConvUuid)) {
+            return@Tool errEnv(
+                "no_recursion",
+                "Sub-agents cannot reinject other sub-agents. Only the parent orchestrator may manage sub-agents.",
+            )
+        }
         val params = args.jsonObject
         val id = params["id"]?.jsonPrimitive?.contentOrNull
             ?: return@Tool errEnv("invalid_id", "id is required")
