@@ -84,6 +84,8 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Folder
 import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.subagent.SubAgentRegistry
+import me.rerere.rikkahub.subagent.SubAgentStatus
 import me.rerere.rikkahub.ui.components.ai.AssistantPicker
 import me.rerere.rikkahub.ui.components.ui.BackupReminderCard
 import me.rerere.rikkahub.ui.components.ui.Greeting
@@ -142,6 +144,17 @@ fun ChatDrawerContent(
     val conversationJobs by vm.conversationJobs.collectAsStateWithLifecycle(
         initialValue = emptyMap(),
     )
+    val subAgentRegistry = koinInject<SubAgentRegistry>()
+    val subAgentRuns by subAgentRegistry.runs.collectAsStateWithLifecycle()
+    val activeSubAgentJobs = remember(subAgentRuns) {
+        subAgentRuns.values
+            .asSequence()
+            .filter { it.status == SubAgentStatus.RUNNING || it.status == SubAgentStatus.PENDING }
+            .mapNotNull { run ->
+                run.conversationId?.let { id -> runCatching { Uuid.parse(id) }.getOrNull() }
+            }
+            .toSet()
+    }
     val memoryDreaming by drawerVm.memoryDreaming.collectAsStateWithLifecycle()
 
     // 昵称编辑状态
@@ -318,6 +331,7 @@ fun ChatDrawerContent(
                 header = if (scrollableHeader) drawerHeader else null,
                 conversations = conversations,
                 conversationJobs = conversationJobs.keys,
+                activeSubAgentJobs = activeSubAgentJobs,
                 listState = conversationListState,
                 modifier = Modifier
                     .fillMaxWidth()

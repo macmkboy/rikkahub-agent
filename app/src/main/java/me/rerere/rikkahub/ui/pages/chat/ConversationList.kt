@@ -30,7 +30,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,6 +81,7 @@ fun ColumnScope.ConversationList(
     conversationJobs: Collection<Uuid>,
     listState: LazyListState,
     modifier: Modifier = Modifier,
+    activeSubAgentJobs: Collection<Uuid> = emptySet(),
     header: (@Composable () -> Unit)? = null,
     onClick: (Conversation) -> Unit = {},
     onDelete: (Conversation) -> Unit = {},
@@ -166,10 +166,14 @@ fun ColumnScope.ConversationList(
                 }
 
                 is ConversationListItem.Item -> {
+                    val isActiveSubAgent = item.conversation.id in activeSubAgentJobs ||
+                        (item.conversation.id in conversationJobs && item.conversation.title.startsWith("[Sub-agent"))
+                    val isActiveOrchestrator = item.conversation.id in conversationJobs && !isActiveSubAgent
                     ConversationItem(
                         conversation = item.conversation,
                         selected = item.conversation.id == current.id,
-                        loading = item.conversation.id in conversationJobs,
+                        loading = isActiveOrchestrator,
+                        subAgentLoading = isActiveSubAgent,
                         onClick = onClick,
                         onDelete = onDelete,
                         onRename = onRename,
@@ -241,6 +245,7 @@ private fun ConversationItem(
     conversation: Conversation,
     selected: Boolean,
     loading: Boolean,
+    subAgentLoading: Boolean = false,
     modifier: Modifier = Modifier,
     onDelete: (Conversation) -> Unit = {},
     onRename: (Conversation) -> Unit = {},
@@ -252,7 +257,7 @@ private fun ConversationItem(
     val interactionSource = remember { MutableInteractionSource() }
     val focusManager = LocalFocusManager.current
     val backgroundColor = if (selected) {
-        MaterialTheme.colorScheme.surfaceColorAtElevation(8.dp)
+        MaterialTheme.colorScheme.secondaryContainer
     } else {
         Color.Transparent
     }
@@ -278,14 +283,21 @@ private fun ConversationItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = conversation.title.ifBlank { stringResource(id = R.string.chat_page_new_message) },
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.weight(1f))
 
             // 置顶图标
             AnimatedVisibility(conversation.isPinned) {
@@ -296,13 +308,18 @@ private fun ConversationItem(
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
-            AnimatedVisibility(loading) {
+            AnimatedVisibility(loading || subAgentLoading) {
                 val loadingDescription = stringResource(R.string.accessibility_loading)
+                val dotColor = if (subAgentLoading) {
+                    MaterialTheme.extendColors.orange6
+                } else {
+                    MaterialTheme.extendColors.green6
+                }
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(MaterialTheme.extendColors.green6)
-                        .size(4.dp)
+                        .background(dotColor)
+                        .size(6.dp)
                         .semantics {
                             contentDescription = loadingDescription
                         }
