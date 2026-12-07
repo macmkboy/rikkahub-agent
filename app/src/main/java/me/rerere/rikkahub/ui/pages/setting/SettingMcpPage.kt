@@ -821,7 +821,7 @@ private fun McpCommonOptionsConfigure(
                                 updated.removeAt(index)
                                 update(config.copy(env = updated))
                             }) {
-                                Icon(HugeIcons.Delete01, contentDescription = stringResource(R.string.setting_mcp_page_delete))
+                                Icon(HugeIcons.Delete01, contentDescription = stringResource(R.string.delete))
                             }
                         }
                     }
