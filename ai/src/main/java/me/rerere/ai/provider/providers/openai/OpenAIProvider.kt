@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.add
@@ -35,6 +37,7 @@ import me.rerere.ai.ui.ImageAspectRatio
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.json
@@ -89,9 +92,21 @@ class OpenAIProvider(
         // Fallback for models without explicit type:
         if (isAuthenticDecisionModel(params.model.modelId, params.model.displayName)) return true
         if (providerSetting.chatCompletionsPath.contains("decision", ignoreCase = true) ||
+            providerSetting.chatCompletionsPath.contains("systemone", ignoreCase = true) ||
             providerSetting.name.contains("decision", ignoreCase = true)
         ) return true
         return false
+    }
+
+    internal fun shouldFallbackToDecisions(error: Throwable, model: Model): Boolean {
+        val message = error.message.orEmpty().lowercase()
+        val statusCode = (error as? HttpException)?.statusCode
+        return message.contains("call /v1/systemone") ||
+            message.contains("/systemone") ||
+            message.contains("not a chat model") ||
+            message.contains("use /decisions") ||
+            message.contains("decisions endpoint") ||
+            (statusCode == 404 && isAuthenticDecisionModel(model.modelId, model.displayName))
     }
 
 
@@ -192,7 +207,13 @@ class OpenAIProvider(
             providerSetting = providerSetting,
             messages = messages,
             params = params
-        )
+        ).catch { e ->
+            if (shouldFallbackToDecisions(e, params.model)) {
+                emitAll(decisionsAPI.streamText(providerSetting = providerSetting, messages = messages, params = params))
+            } else {
+                throw e
+            }
+        }
     }
 
     override suspend fun generateText(
@@ -212,11 +233,23 @@ class OpenAIProvider(
             params = params
         )
     } else {
-        chatCompletionsAPI.generateText(
-            providerSetting = providerSetting,
-            messages = messages,
-            params = params
-        )
+        try {
+            chatCompletionsAPI.generateText(
+                providerSetting = providerSetting,
+                messages = messages,
+                params = params
+            )
+        } catch (e: Throwable) {
+            if (shouldFallbackToDecisions(e, params.model)) {
+                decisionsAPI.generateText(
+                    providerSetting = providerSetting,
+                    messages = messages,
+                    params = params
+                )
+            } else {
+                throw e
+            }
+        }
     }
 
     override suspend fun generateEmbedding(

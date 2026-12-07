@@ -48,15 +48,41 @@ enum class ModelType {
     DECISION,
 }
 
+private val decisionClefRegex = Regex("(^|[/\\-_:\\s])clef($|[/\\-_:\\s0-9.])")
+private val decisionD3Regex = Regex("(^|[/\\-_:\\s])d3($|[/\\-_:\\s])")
+private val toolCallOnlyRegex = Regex("(^|[/\\-_:\\s])toolcall($|[/\\-_:\\s0-9.])")
+
 /**
- * Detect authentic decision model families (strictly "jev" and "laya").
- * Used for auto-detection when models are listed, discovered, or imported.
+ * Detect authentic decision / System One model families (`jev`, `laya`, `clef`, `d3`, `decider`).
+ * Used for auto-detection when models are listed, discovered, imported, or hit a 404 on `/chat/completions`.
  */
 fun isAuthenticDecisionModel(modelId: String, displayName: String = ""): Boolean {
     val id = modelId.lowercase()
     val name = displayName.lowercase()
-    return id.contains("jev") || id.contains("laya") ||
-           name.contains("jev") || name.contains("laya")
+    return id.contains("jev") ||
+        id.contains("laya") ||
+        id.contains("decider") ||
+        id.contains("systemone") ||
+        id.contains("system-one") ||
+        id.contains("system_one") ||
+        name.contains("jev") ||
+        name.contains("laya") ||
+        name.contains("decider") ||
+        name.contains("systemone") ||
+        decisionClefRegex.containsMatchIn(id) ||
+        decisionClefRegex.containsMatchIn(name) ||
+        decisionD3Regex.containsMatchIn(id) ||
+        decisionD3Regex.containsMatchIn(name)
+}
+
+/**
+ * Detect constrained tool-call-only models (e.g. `scaledown/toolcall:free`) that reject requests
+ * unless a non-empty `tools` array is included on `/chat/completions`.
+ */
+fun isToolCallOnlyModel(modelId: String, displayName: String = ""): Boolean {
+    val id = modelId.lowercase()
+    val name = displayName.lowercase()
+    return toolCallOnlyRegex.containsMatchIn(id) || toolCallOnlyRegex.containsMatchIn(name)
 }
 
 @Serializable

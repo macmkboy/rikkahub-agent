@@ -8,6 +8,12 @@ import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.isAuthenticDecisionModel
+import me.rerere.ai.provider.isToolCallOnlyModel
+import me.rerere.ai.util.HttpException
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -92,12 +98,74 @@ class DecisionsApiTest {
     }
 
     @Test
-    fun `authentic decision families are strictly jev and laya`() {
+    fun `authentic decision families include jev laya clef d3 and decider`() {
         assertTrue(isAuthenticDecisionModel("free/jev-1.13"))
         assertTrue(isAuthenticDecisionModel("convaiinnovations/laya-free"))
+        assertTrue(isAuthenticDecisionModel("Clef", "Clef"))
+        assertTrue(isAuthenticDecisionModel("d3-flash"))
+        assertTrue(isAuthenticDecisionModel("perplexity-ai/pplx-decider-v1.3"))
+
         assertFalse(isAuthenticDecisionModel("reflection/beam-free"))
         assertFalse(isAuthenticDecisionModel("laguna-7b"))
         assertFalse(isAuthenticDecisionModel("gpt-4o"))
+        assertFalse(isAuthenticDecisionModel("scaledown/toolcall:free"))
+    }
+
+    @Test
+    fun `toolcall-only detector matches scaledown toolcall without matching normal models`() {
+        assertTrue(isToolCallOnlyModel("scaledown/toolcall:free"))
+        assertTrue(isToolCallOnlyModel("scaledown/toolcall-1"))
+        assertFalse(isToolCallOnlyModel("gpt-4o"))
+        assertFalse(isToolCallOnlyModel("d3-flash"))
+    }
+
+    @Test
+    fun `resolveCandidateEndpoints orders systemone and decisions appropriately`() {
+        val openRouter = ProviderSetting.OpenAI(baseUrl = "https://openrouter.ai/api/v1")
+        assertEquals(
+            "https://openrouter.ai/api/alpha/decisions",
+            api.resolveCandidateEndpoints(openRouter, "typesafe/jev-router").first(),
+        )
+
+        val amd = ProviderSetting.OpenAI(baseUrl = "https://api.example.com/v1")
+        val amdEndpoints = api.resolveCandidateEndpoints(amd, "d3-flash")
+        assertEquals("https://api.example.com/v1/systemone", amdEndpoints[0])
+        assertEquals("https://api.example.com/v1/decisions", amdEndpoints[1])
+
+        val nvidia = ProviderSetting.OpenAI(baseUrl = "https://integrate.api.nvidia.com/v1")
+        val nvidiaEndpoints = api.resolveCandidateEndpoints(nvidia, "perplexity-ai/pplx-decider-v1.3")
+        assertEquals("https://integrate.api.nvidia.com/v1/systemone", nvidiaEndpoints[0])
+        assertEquals("https://integrate.api.nvidia.com/v1/decisions", nvidiaEndpoints[1])
+    }
+
+    @Test
+    fun `buildSystemOneRequestBody sends state string and keyed noul question`() {
+        val body = api.buildSystemOneRequestBody(
+            inputText = "hello",
+            params = TextGenerationParams(model = Model(modelId = "typesafe/jev-router", displayName = "Jev Router")),
+        )
+        assertEquals("typesafe/jev-router", body["model"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("hello", body["state"]?.jsonPrimitive?.contentOrNull)
+        val questions = body["questions"]?.jsonObject
+        val assessment = questions?.get("assessment")?.jsonObject
+        assertEquals("noul", assessment?.get("type")?.jsonPrimitive?.contentOrNull)
+    }
+
+    @Test
+    fun `shouldFallbackToDecisions handles systemone redirect and decision 404`() {
+        val d3 = Model(modelId = "d3-flash", displayName = "d3-flash", type = ModelType.CHAT)
+        val err400 = HttpException(
+            "Failed to get response: 400 {\"error\":{\"message\":\"Model d3-flash is not a chat model; call /v1/systemone instead of /v1/chat/completions\"}}",
+            statusCode = 400,
+        )
+        assertTrue(provider.shouldFallbackToDecisions(err400, d3))
+
+        val decider = Model(modelId = "perplexity-ai/pplx-decider-v1.3", displayName = "pplx-decider", type = ModelType.CHAT)
+        val err404 = HttpException("HTTP 404: 404 page not found", statusCode = 404)
+        assertTrue(provider.shouldFallbackToDecisions(err404, decider))
+
+        val normal = Model(modelId = "gpt-4o", displayName = "gpt-4o", type = ModelType.CHAT)
+        assertFalse(provider.shouldFallbackToDecisions(err404, normal))
     }
 
     @Test

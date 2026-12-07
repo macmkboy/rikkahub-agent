@@ -53,48 +53,87 @@ class DecisionsAPI(
         messages: List<UIMessage>,
         params: TextGenerationParams,
     ): TextGenerationResult = withContext(Dispatchers.IO) {
-        val endpoint = resolveEndpoint(providerSetting)
+        val endpoints = resolveCandidateEndpoints(providerSetting, params.model.modelId)
         val inputText = extractInputText(messages)
         val key = keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
 
-        val hasQuestions = params.customBody.any { it.key == "questions" }
-        val requestBodyJson = buildJsonObject {
-            put("model", params.model.modelId)
-            put("input", inputText)
-            if (!hasQuestions) {
-                put("questions", buildJsonArray {
-                    add(buildJsonObject {
-                        put("type", "predicate")
-                        put("name", "assessment")
-                        put("instructions", inputText.take(500).ifBlank { "Evaluate input" })
-                    })
-                })
-            }
-        }.mergeCustomBody(params.customBody)
+        val primaryBody = buildSystemOneRequestBody(inputText, params)
+        val legacyBody = buildLegacyInputRequestBody(inputText, params)
 
+        var lastFailure: Throwable? = null
+        for ((index, endpoint) in endpoints.withIndex()) {
+            val (responseCode, bodyStr) = executeDecisionPost(
+                endpoint = endpoint,
+                body = primaryBody,
+                providerSetting = providerSetting,
+                params = params,
+                apiKey = key,
+            )
+
+            // Some legacy proxies expect `{ "input": "...", "questions": [...] }` instead of `{ "state": ..., "questions": {...} }`.
+            if ((responseCode == 400 || responseCode == 422) && looksLikeLegacyDecisionSchemaError(bodyStr)) {
+                val (retryCode, retryBody) = executeDecisionPost(
+                    endpoint = endpoint,
+                    body = legacyBody,
+                    providerSetting = providerSetting,
+                    params = params,
+                    apiKey = key,
+                )
+                if (retryCode in 200..299) {
+                    return@withContext parseDecisionSuccess(retryBody, retryCode, params.model.modelId)
+                }
+                throw toDecisionHttpError(retryCode, retryBody)
+            }
+
+            if (responseCode in 200..299) {
+                return@withContext parseDecisionSuccess(bodyStr, responseCode, params.model.modelId)
+            }
+
+            lastFailure = toDecisionHttpError(responseCode, bodyStr)
+            val hasNextEndpoint = index < endpoints.lastIndex
+            if ((responseCode == 404 || responseCode == 405) && hasNextEndpoint) {
+                continue
+            }
+            throw lastFailure
+        }
+        throw (lastFailure ?: HttpException("No decisions endpoint candidates available"))
+    }
+
+    private suspend fun executeDecisionPost(
+        endpoint: String,
+        body: JsonObject,
+        providerSetting: ProviderSetting.OpenAI,
+        params: TextGenerationParams,
+        apiKey: String,
+    ): Pair<Int, String> {
         val requestBuilder = Request.Builder()
             .url(endpoint)
             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
             .addHeader("Content-Type", "application/json")
 
-        if (key.isNotBlank() && providerSetting.customHeaders.none { it.name.equals("Authorization", ignoreCase = true) }) {
-            requestBuilder.addHeader("Authorization", "Bearer $key")
+        if (apiKey.isNotBlank() && providerSetting.customHeaders.none { it.name.equals("Authorization", ignoreCase = true) }) {
+            requestBuilder.addHeader("Authorization", "Bearer $apiKey")
         }
 
-        requestBuilder.post(requestBodyJson.toString().toRequestBody("application/json".toMediaType()))
-
+        requestBuilder.post(body.toString().toRequestBody("application/json".toMediaType()))
         val response = client.newCall(requestBuilder.build()).await()
-        val bodyStr = response.body.string()
+        return response.code to response.body.string()
+    }
 
-        if (!response.isSuccessful) {
-            val bodyElement = runCatching { json.parseToJsonElement(bodyStr) }.getOrNull()
-            if (bodyElement != null) {
-                throw bodyElement.parseErrorDetail(statusCode = response.code)
-            } else {
-                throw HttpException("HTTP ${response.code}: $bodyStr", statusCode = response.code)
-            }
+    private fun toDecisionHttpError(statusCode: Int, bodyStr: String): HttpException {
+        val bodyElement = runCatching { json.parseToJsonElement(bodyStr) }.getOrNull()
+        return if (bodyElement != null) {
+            bodyElement.parseErrorDetail(statusCode = statusCode, rawBody = bodyStr)
+        } else {
+            HttpException("HTTP $statusCode: $bodyStr", statusCode = statusCode)
         }
+    }
 
+    private fun parseDecisionSuccess(
+        bodyStr: String,
+        statusCode: Int,
+        modelId: String,
+    ): TextGenerationResult {
         val bodyElement = json.parseToJsonElement(bodyStr)
         if (bodyElement !is JsonObject) {
             throw HttpException("Expected JSON object from decisions endpoint: $bodyStr")
@@ -102,7 +141,7 @@ class DecisionsAPI(
 
         // If the endpoint returned an error payload even with HTTP 200
         if (bodyElement["error"] != null) {
-            throw bodyElement.parseErrorDetail(statusCode = response.code)
+            throw bodyElement.parseErrorDetail(statusCode = statusCode, rawBody = bodyStr)
         }
 
         val answersElement = bodyElement["answers"]
@@ -115,12 +154,66 @@ class DecisionsAPI(
         val usage = parseUsage(bodyElement["usage"])
         val id = bodyElement["id"]?.jsonPrimitive?.contentOrNull ?: "decision_${System.currentTimeMillis()}"
 
-        TextGenerationResult(
+        return TextGenerationResult(
             id = id,
-            model = params.model.modelId,
+            model = modelId,
             message = UIMessage.assistant(formattedMarkdown),
             usage = usage,
         )
+    }
+
+    internal fun buildSystemOneRequestBody(
+        inputText: String,
+        params: TextGenerationParams,
+    ): JsonObject {
+        val hasQuestions = params.customBody.any { it.key == "questions" }
+        val hasState = params.customBody.any { it.key == "state" }
+        return buildJsonObject {
+            put("model", params.model.modelId)
+            if (!hasState) {
+                put("state", inputText)
+            }
+            if (!hasQuestions) {
+                put("questions", buildJsonObject {
+                    put("assessment", buildJsonObject {
+                        put("type", "noul")
+                        put("instructions", inputText.take(500).ifBlank { "Evaluate input" })
+                        put("criteria", buildJsonObject {
+                            put("true", "The statement, condition, or request is satisfied or affirmative.")
+                            put("false", "The statement, condition, or request is not satisfied or negative.")
+                        })
+                    })
+                })
+            }
+        }.mergeCustomBody(params.customBody)
+    }
+
+    private fun buildLegacyInputRequestBody(
+        inputText: String,
+        params: TextGenerationParams,
+    ): JsonObject {
+        val hasQuestions = params.customBody.any { it.key == "questions" }
+        return buildJsonObject {
+            put("model", params.model.modelId)
+            put("input", inputText)
+            if (!hasQuestions) {
+                put("questions", buildJsonArray {
+                    add(buildJsonObject {
+                        put("type", "predicate")
+                        put("name", "assessment")
+                        put("instructions", inputText.take(500).ifBlank { "Evaluate input" })
+                    })
+                })
+            }
+        }.mergeCustomBody(params.customBody)
+    }
+
+    private fun looksLikeLegacyDecisionSchemaError(bodyStr: String): Boolean {
+        val lower = bodyStr.lowercase()
+        val mentionsMissingState = lower.contains("state") && lower.contains("required")
+        if (mentionsMissingState) return false
+        return (lower.contains("\"input\"") && lower.contains("required")) ||
+            (lower.contains("expected array") && lower.contains("questions"))
     }
 
     fun streamText(
@@ -141,26 +234,54 @@ class DecisionsAPI(
         emit(StreamChunk.Finish(finishReason = "stop", responseId = result.id, model = result.model))
     }.flowOn(Dispatchers.IO)
 
-    private fun resolveEndpoint(providerSetting: ProviderSetting.OpenAI): String {
+    internal fun resolveCandidateEndpoints(
+        providerSetting: ProviderSetting.OpenAI,
+        modelId: String = "",
+    ): List<String> {
         val base = providerSetting.baseUrl.trimEnd('/')
         val host = runCatching { providerSetting.baseUrl.toHttpUrl().host }.getOrNull()
+        val endpoints = linkedSetOf<String>()
+
+        fun joinPath(rawPath: String): String {
+            val path = rawPath.trimStart('/')
+            val finalPath = if (base.endsWith("/v1") && path.startsWith("v1/")) {
+                path.removePrefix("v1/")
+            } else {
+                path
+            }
+            return "$base/$finalPath"
+        }
+
         if (host == "openrouter.ai") {
-            return "https://openrouter.ai/api/alpha/decisions"
+            endpoints += "https://openrouter.ai/api/alpha/decisions"
+            endpoints += joinPath("/decisions")
+            endpoints += joinPath("/systemone")
+            return endpoints.toList()
         }
-        // If chatCompletionsPath is already configured to point to decisions, honor it
-        val configuredPath = if (providerSetting.chatCompletionsPath.contains("decision", ignoreCase = true)) {
-            providerSetting.chatCompletionsPath
+
+        val configuredChat = providerSetting.chatCompletionsPath.trim()
+        if (configuredChat.contains("systemone", ignoreCase = true) ||
+            configuredChat.contains("decision", ignoreCase = true)
+        ) {
+            endpoints += joinPath(configuredChat)
+        }
+
+        val customDecisionsPath = providerSetting.decisionsPath.trim().ifBlank { "/decisions" }
+        val lowerId = modelId.lowercase()
+        val prefersSystemOne = lowerId.contains("d3") ||
+            lowerId.contains("clef") ||
+            lowerId.contains("systemone") ||
+            lowerId.contains("decider") ||
+            host == "integrate.api.nvidia.com"
+
+        if (prefersSystemOne) {
+            endpoints += joinPath("/systemone")
+            endpoints += joinPath(customDecisionsPath)
         } else {
-            providerSetting.decisionsPath.ifBlank { "/decisions" }
+            endpoints += joinPath(customDecisionsPath)
+            endpoints += joinPath("/systemone")
         }
-        val path = configuredPath.trimStart('/')
-        // Avoid duplicate /v1 if baseUrl already ends with /v1
-        val finalPath = if (base.endsWith("/v1") && path.startsWith("v1/")) {
-            path.removePrefix("v1/")
-        } else {
-            path
-        }
-        return "$base/$finalPath"
+        return endpoints.toList()
     }
 
     private fun extractInputText(messages: List<UIMessage>): String {
@@ -185,10 +306,12 @@ class DecisionsAPI(
             ?: 0
         val totalTokens = obj["total_tokens"]?.jsonPrimitive?.intOrNull
             ?: (promptTokens + completionTokens)
+        val cost = obj["cost"]?.jsonPrimitive?.doubleOrNull
         return TokenUsage(
             promptTokens = promptTokens,
             completionTokens = completionTokens,
             totalTokens = totalTokens,
+            cost = cost,
         )
     }
 
@@ -271,6 +394,10 @@ private fun formatAnswerItem(sb: StringBuilder, name: String, item: JsonElement)
                 sb.append(" (Confidence: ").append((confidence * 100).toInt()).append("%)")
             }
             sb.append("\n")
+        }
+        "locate" -> {
+            val matches = obj["matches"] ?: obj["spans"] ?: obj
+            sb.append("- **").append(readableName).append("**: ").append(matches.toString()).append("\n")
         }
         else -> {
             val value = obj["value"]?.jsonPrimitive?.contentOrNull

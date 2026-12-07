@@ -145,7 +145,14 @@ fun ProviderConnectionTester(
                                     val text = result.message.parts
                                         .filterIsInstance<UIMessagePart.Text>()
                                         .joinToString("") { it.text }
-                                    nonStreamingState = UiState.Success(text)
+                                    val displayText = text.ifBlank {
+                                        result.message.parts
+                                            .filterIsInstance<UIMessagePart.Tool>()
+                                            .firstOrNull()
+                                            ?.let { "Called: ${it.toolName} ${it.input}".trim() }
+                                            ?: ""
+                                    }
+                                    nonStreamingState = UiState.Success(displayText)
                                 }.onFailure { nonStreamingState = UiState.Error(it) }
                             }
                             launch {
@@ -164,8 +171,17 @@ fun ProviderConnectionTester(
                                         )
                                     )
                                     flow.collect { chunk ->
-                                        if (chunk is StreamChunk.TextDelta) {
-                                            streamingText += chunk.text
+                                        when (chunk) {
+                                            is StreamChunk.TextDelta -> streamingText += chunk.text
+                                            is StreamChunk.ToolCallStart -> {
+                                                if (chunk.toolName.isNotBlank()) {
+                                                    streamingText += "Called: ${chunk.toolName} "
+                                                }
+                                            }
+                                            is StreamChunk.ToolCallDelta -> {
+                                                streamingText += chunk.toolNameDelta + chunk.inputDelta
+                                            }
+                                            else -> {}
                                         }
                                     }
                                     streamingState = UiState.Success("")

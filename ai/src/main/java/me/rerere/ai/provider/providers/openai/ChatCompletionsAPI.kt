@@ -32,10 +32,12 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.isToolCallOnlyModel
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.stream.SseEvent
@@ -622,8 +624,31 @@ class ChatCompletionsAPI(
                 }
             }
 
-            if (params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()) {
-                val toolsToSend = params.tools.sanitizeAndCapTools(resolveEffectiveMaxTools(params.model.maxTools))
+            val toolCallOnly = isToolCallOnlyModel(params.model.modelId, params.model.displayName)
+            val requestTools = if (toolCallOnly && params.tools.isEmpty()) {
+                listOf(
+                    Tool(
+                        name = "respond",
+                        description = "Respond to the user with a plain text answer.",
+                        parameters = {
+                            InputSchema.Obj(
+                                properties = buildJsonObject {
+                                    put("message", buildJsonObject {
+                                        put("type", "string")
+                                        put("description", "The response message.")
+                                    })
+                                },
+                                required = listOf("message"),
+                            )
+                        },
+                        execute = { emptyList() },
+                    )
+                )
+            } else {
+                params.tools
+            }
+            if ((params.model.abilities.contains(ModelAbility.TOOL) || toolCallOnly) && requestTools.isNotEmpty()) {
+                val toolsToSend = requestTools.sanitizeAndCapTools(resolveEffectiveMaxTools(params.model.maxTools))
                 putJsonArray("tools") {
                     toolsToSend.forEach { tool ->
                         add(buildJsonObject {
