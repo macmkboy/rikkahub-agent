@@ -324,6 +324,35 @@ class WorkspaceManager(
             background.start(root, process, command, cwd)
         }
 
+    fun startRawProcess(
+        root: String,
+        execArgs: List<String>,
+        cwd: String = "",
+        env: Map<String, String> = emptyMap(),
+        shellCompatibilityMode: Boolean = false,
+        extraMounts: List<WorkspaceBindMount> = emptyList(),
+    ): Process {
+        require(execArgs.isNotEmpty() && execArgs.first().isNotBlank()) { "Executable command is required" }
+        requireMountsAvailable(extraMounts)
+        val workingDir = resolveCommandWorkingDir(root, cwd)
+        return shellRunner.start(
+            WorkspaceShellContext(
+                root = root,
+                command = "",
+                cwd = cwd,
+                filesDir = filesDir(root),
+                linuxDir = linuxDir(root),
+                tempDir = tempDir(root),
+                workingDir = workingDir,
+                timeoutMillis = 0L,
+                bindMounts = mountsOf(extraMounts),
+                shellCompatibilityMode = shellCompatibilityMode,
+                execArgs = execArgs,
+                extraEnv = env,
+            )
+        )
+    }
+
     fun backgroundStatus(root: String, id: String): BackgroundStatus? = background.status(root, id)
 
     fun listBackground(root: String): List<BackgroundStatus> = background.list(root)

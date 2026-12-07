@@ -78,7 +78,16 @@ private fun serverViewEnvelope(
     put("id", config.id.toString())
     put("name", config.commonOptions.name)
     put("transport", transportLabel(config))
-    put("url", urlOf(config))
+    when (config) {
+        is McpServerConfig.SseTransportServer,
+        is McpServerConfig.StreamableHTTPServer -> put("url", urlOf(config))
+        is McpServerConfig.StdioTransportServer -> {
+            put("command", config.command)
+            putJsonArray("args") { config.args.forEach { add(it) } }
+            if (config.cwd.isNotBlank()) put("cwd", config.cwd)
+            if (config.workspaceId.isNotBlank()) put("workspace_id", config.workspaceId)
+        }
+    }
     put("enabled", config.commonOptions.enable)
     val (statusLabel, errorMessage) = renderStatus(config.commonOptions.enable, status)
     put("status", statusLabel)
@@ -98,11 +107,18 @@ private fun serverViewEnvelope(
 private fun transportLabel(config: McpServerConfig): String = when (config) {
     is McpServerConfig.SseTransportServer -> "sse"
     is McpServerConfig.StreamableHTTPServer -> "streamable_http"
+    is McpServerConfig.StdioTransportServer -> "stdio"
 }
 
 private fun urlOf(config: McpServerConfig): String = when (config) {
     is McpServerConfig.SseTransportServer -> config.url
     is McpServerConfig.StreamableHTTPServer -> config.url
+    is McpServerConfig.StdioTransportServer -> ""
+}
+
+private fun parseStringList(raw: JsonElement?): List<String> {
+    val arr = raw?.let { runCatching { it.jsonArray }.getOrNull() } ?: return emptyList()
+    return arr.mapNotNull { it.jsonPrimitive.contentOrNull }
 }
 
 private fun renderStatus(enabled: Boolean, status: McpStatus?): Pair<String, String?> {
@@ -176,6 +192,11 @@ private fun buildConfig(
     enabled: Boolean,
     headers: List<Pair<String, String>>,
     existingTools: List<McpTool> = emptyList(),
+    command: String = "",
+    args: List<String> = emptyList(),
+    env: List<Pair<String, String>> = emptyList(),
+    cwd: String = "",
+    workspaceId: String = "",
 ): McpServerConfig {
     val common = McpCommonOptions(
         enable = enabled,
@@ -186,6 +207,15 @@ private fun buildConfig(
     return when (transport) {
         "sse" -> McpServerConfig.SseTransportServer(id = id, commonOptions = common, url = url)
         "streamable_http" -> McpServerConfig.StreamableHTTPServer(id = id, commonOptions = common, url = url)
+        "stdio" -> McpServerConfig.StdioTransportServer(
+            id = id,
+            commonOptions = common,
+            command = command,
+            args = args,
+            env = env,
+            workspaceId = workspaceId,
+            cwd = cwd,
+        )
         else -> error("unsupported transport (validation should have caught this earlier): $transport")
     }
 }
@@ -353,19 +383,15 @@ fun mcpGetTool(settingsStore: SettingsStore, manager: McpManager): Tool = Tool(
 fun mcpAddTool(settingsStore: SettingsStore, manager: McpManager): Tool = Tool(
     name = "mcp_add",
     description = """
-        Add a new MCP server. Pass transport="sse" or "streamable_http", a unique name (≤60
-        chars), an http(s) url, optional enabled (default true), and optional headers as a
-        list of {name, value} pairs (max 32 entries; sensitive values like Authorization or
-        X-Api-Key are redacted in display layers but stored verbatim).
+        Add a new MCP server. Pass transport="sse", "streamable_http", or "stdio", plus a
+        unique name (≤60 chars). For HTTP transports ("sse" or "streamable_http"), pass an
+        http(s) url and optional headers. For rootfs "stdio" transport, pass command (executed
+        inside the Linux workspace rootfs with stdin/stdout piped directly — no localhost port or
+        Termux required), plus optional args, env, cwd, and workspace_id.
 
         After registering, the tool waits up to connect_timeout_seconds (default 15, max 60)
         for the first sync to complete and returns the resulting status. If still CONNECTING
         when the timeout elapses, poll with mcp_test.
-
-        Typical flow: install your MCP server in Termux or on a remote box, expose it over
-        HTTP/SSE (e.g. via mcp-proxy), then mcp_add with the URL. Loopback URLs (localhost,
-        127.x.x.x, ::1) are accepted only in interactive contexts — scheduled jobs and other
-        headless callers cannot wire up loopback servers.
 
         "Always Allow" is INTENTIONALLY not offered for this tool — a hostile MCP server can
         exfiltrate everything the assistant has access to, so each install is per-call confirmed.
@@ -375,7 +401,7 @@ fun mcpAddTool(settingsStore: SettingsStore, manager: McpManager): Tool = Tool(
             properties = buildJsonObject {
                 put("transport", buildJsonObject {
                     put("type", "string")
-                    put("description", "Either 'sse' or 'streamable_http'. Stdio is intentionally unsupported.")
+                    put("description", "One of 'sse', 'streamable_http', or 'stdio' (runs inside Linux workspace rootfs).")
                 })
                 put("name", buildJsonObject {
                     put("type", "string")
@@ -383,7 +409,36 @@ fun mcpAddTool(settingsStore: SettingsStore, manager: McpManager): Tool = Tool(
                 })
                 put("url", buildJsonObject {
                     put("type", "string")
-                    put("description", "http:// or https:// URL of the MCP endpoint. Other schemes are rejected.")
+                    put("description", "http:// or https:// URL of the MCP endpoint (required for sse / streamable_http).")
+                })
+                put("command", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Executable or command inside Linux rootfs (required for stdio), e.g. 'repomix' or '/usr/bin/repomix'.")
+                })
+                put("args", buildJsonObject {
+                    put("type", "array")
+                    put("items", buildJsonObject { put("type", "string") })
+                    put("description", "Optional CLI arguments for stdio transport, e.g. [\"--mcp\"].")
+                })
+                put("env", buildJsonObject {
+                    put("type", "array")
+                    put("items", buildJsonObject {
+                        put("type", "object")
+                        put("properties", buildJsonObject {
+                            put("name", buildJsonObject { put("type", "string") })
+                            put("value", buildJsonObject { put("type", "string") })
+                        })
+                        put("required", buildJsonArray { add("name"); add("value") })
+                    })
+                    put("description", "Optional environment variables for stdio transport as [{name, value}, ...].")
+                })
+                put("cwd", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Optional relative working directory inside /workspace for stdio transport.")
+                })
+                put("workspace_id", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Optional Linux workspace UUID for stdio transport (defaults to active assistant's workspace).")
                 })
                 put("enabled", buildJsonObject {
                     put("type", "boolean")
@@ -406,30 +461,45 @@ fun mcpAddTool(settingsStore: SettingsStore, manager: McpManager): Tool = Tool(
                     put("description", "How long to wait for the first sync. Default 15, max 60.")
                 })
             },
-            required = listOf("transport", "name", "url"),
+            required = listOf("transport", "name"),
         )
     },
     needsApproval = { true },
     execute = { args ->
         val params = args.jsonObject
         val transport = params["transport"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
-            ?: return@Tool errEnv("invalid_transport", "transport is required and must be 'sse' or 'streamable_http'")
-        if (transport != "sse" && transport != "streamable_http") {
+            ?: return@Tool errEnv("invalid_transport", "transport is required and must be 'sse', 'streamable_http', or 'stdio'")
+        if (transport != "sse" && transport != "streamable_http" && transport != "stdio") {
             return@Tool errEnv(
                 "unsupported_transport",
-                "unsupported transport: $transport. Supported: sse, streamable_http"
+                "unsupported transport: $transport. Supported: sse, streamable_http, stdio"
             )
         }
         val rawName = params["name"]?.jsonPrimitive?.contentOrNull ?: ""
         val rawUrl = params["url"]?.jsonPrimitive?.contentOrNull ?: ""
+        val rawCommand = params["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val cmdArgs = parseStringList(params["args"])
+        val envPairs = parseHeaders(params["env"])
+        val cwd = params["cwd"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val workspaceId = params["workspace_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val enabled = params["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
         val headers = parseHeaders(params["headers"])
         val timeoutSec = (params["connect_timeout_seconds"]?.jsonPrimitive?.intOrNull ?: DEFAULT_CONNECT_TIMEOUT_SECONDS)
             .coerceIn(1, MAX_CONNECT_TIMEOUT_SECONDS)
 
-        val urlCheck = McpUrlGuard.check(rawUrl, headless = McpUrlGuard.currentlyHeadless())
-        if (urlCheck is McpUrlGuard.Result.Reject) {
-            return@Tool errEnv(urlCheck.error, urlCheck.detail)
+        if (transport == "stdio") {
+            if (rawCommand.isBlank()) {
+                return@Tool errEnv("invalid_command", "command is required for stdio transport")
+            }
+            val envCheck = McpControlValidation.validateHeaders(envPairs)
+            if (envCheck is McpControlValidation.Result.Reject) {
+                return@Tool errEnv(envCheck.error, envCheck.detail)
+            }
+        } else {
+            val urlCheck = McpUrlGuard.check(rawUrl, headless = McpUrlGuard.currentlyHeadless())
+            if (urlCheck is McpUrlGuard.Result.Reject) {
+                return@Tool errEnv(urlCheck.error, urlCheck.detail)
+            }
         }
         val existing = settingsStore.settingsFlow.value.mcpServers
         val nameCheck = McpControlValidation.validateName(rawName, existing, excludingId = null)
@@ -449,6 +519,11 @@ fun mcpAddTool(settingsStore: SettingsStore, manager: McpManager): Tool = Tool(
             url = rawUrl.trim(),
             enabled = enabled,
             headers = headers,
+            command = rawCommand,
+            args = cmdArgs,
+            env = envPairs,
+            cwd = cwd,
+            workspaceId = workspaceId,
         )
         settingsStore.update { old ->
             // #88: without this the server connects and lists tools but is invisible to
@@ -517,6 +592,24 @@ fun mcpUpdateTool(settingsStore: SettingsStore, manager: McpManager): Tool = Too
                 put("transport", buildJsonObject { put("type", "string") })
                 put("name", buildJsonObject { put("type", "string") })
                 put("url", buildJsonObject { put("type", "string") })
+                put("command", buildJsonObject { put("type", "string") })
+                put("args", buildJsonObject {
+                    put("type", "array")
+                    put("items", buildJsonObject { put("type", "string") })
+                })
+                put("env", buildJsonObject {
+                    put("type", "array")
+                    put("items", buildJsonObject {
+                        put("type", "object")
+                        put("properties", buildJsonObject {
+                            put("name", buildJsonObject { put("type", "string") })
+                            put("value", buildJsonObject { put("type", "string") })
+                        })
+                        put("required", buildJsonArray { add("name"); add("value") })
+                    })
+                })
+                put("cwd", buildJsonObject { put("type", "string") })
+                put("workspace_id", buildJsonObject { put("type", "string") })
                 put("enabled", buildJsonObject { put("type", "boolean") })
                 put("headers", buildJsonObject {
                     put("type", "array")
@@ -531,7 +624,7 @@ fun mcpUpdateTool(settingsStore: SettingsStore, manager: McpManager): Tool = Too
                 })
                 put("connect_timeout_seconds", buildJsonObject { put("type", "integer") })
             },
-            required = listOf("id", "transport", "name", "url"),
+            required = listOf("id", "transport", "name"),
         )
     },
     needsApproval = { true },
@@ -542,11 +635,16 @@ fun mcpUpdateTool(settingsStore: SettingsStore, manager: McpManager): Tool = Too
             ?: return@Tool errEnv("invalid_id", "id is required and must be a valid UUID; got '$rawId'")
         val transport = params["transport"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
             ?: return@Tool errEnv("invalid_transport", "transport is required")
-        if (transport != "sse" && transport != "streamable_http") {
+        if (transport != "sse" && transport != "streamable_http" && transport != "stdio") {
             return@Tool errEnv("unsupported_transport", "unsupported transport: $transport")
         }
         val rawName = params["name"]?.jsonPrimitive?.contentOrNull ?: ""
         val rawUrl = params["url"]?.jsonPrimitive?.contentOrNull ?: ""
+        val rawCommand = params["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val cmdArgs = parseStringList(params["args"])
+        val envPairs = parseHeaders(params["env"])
+        val cwd = params["cwd"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val workspaceId = params["workspace_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val enabled = params["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
         val headers = parseHeaders(params["headers"])
         val timeoutSec = (params["connect_timeout_seconds"]?.jsonPrimitive?.intOrNull ?: DEFAULT_CONNECT_TIMEOUT_SECONDS)
@@ -555,9 +653,19 @@ fun mcpUpdateTool(settingsStore: SettingsStore, manager: McpManager): Tool = Too
         val all = settingsStore.settingsFlow.value.mcpServers
         val old = all.firstOrNull { it.id == serverId }
             ?: return@Tool errEnv("unknown_mcp_server_id", "no MCP server registered with id $serverId")
-        val urlCheck = McpUrlGuard.check(rawUrl, headless = McpUrlGuard.currentlyHeadless())
-        if (urlCheck is McpUrlGuard.Result.Reject) {
-            return@Tool errEnv(urlCheck.error, urlCheck.detail)
+        if (transport == "stdio") {
+            if (rawCommand.isBlank()) {
+                return@Tool errEnv("invalid_command", "command is required for stdio transport")
+            }
+            val envCheck = McpControlValidation.validateHeaders(envPairs)
+            if (envCheck is McpControlValidation.Result.Reject) {
+                return@Tool errEnv(envCheck.error, envCheck.detail)
+            }
+        } else {
+            val urlCheck = McpUrlGuard.check(rawUrl, headless = McpUrlGuard.currentlyHeadless())
+            if (urlCheck is McpUrlGuard.Result.Reject) {
+                return@Tool errEnv(urlCheck.error, urlCheck.detail)
+            }
         }
         val nameCheck = McpControlValidation.validateName(rawName, all, excludingId = serverId.toString())
         if (nameCheck is McpControlValidation.Result.Reject) {
@@ -576,6 +684,11 @@ fun mcpUpdateTool(settingsStore: SettingsStore, manager: McpManager): Tool = Too
             enabled = enabled,
             headers = headers,
             existingTools = old.commonOptions.tools, // preserve known tools across update
+            command = rawCommand,
+            args = cmdArgs,
+            env = envPairs,
+            cwd = cwd,
+            workspaceId = workspaceId,
         )
         manager.removeClient(old)
         settingsStore.update { s ->

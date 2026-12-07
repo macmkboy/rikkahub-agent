@@ -92,6 +92,22 @@ sealed class McpServerConfig {
             return copy(id = id, commonOptions = commonOptions)
         }
     }
+
+    @Serializable
+    @SerialName("stdio")
+    data class StdioTransportServer(
+        override val id: Uuid = Uuid.random(),
+        override val commonOptions: McpCommonOptions = McpCommonOptions(),
+        val command: String = "",
+        val args: List<String> = emptyList(),
+        val env: List<Pair<String, String>> = emptyList(),
+        val workspaceId: String = "",
+        val cwd: String = "",
+    ) : McpServerConfig() {
+        override fun clone(id: Uuid, commonOptions: McpCommonOptions): McpServerConfig {
+            return copy(id = id, commonOptions = commonOptions)
+        }
+    }
 }
 
 /** MCP Server 的连接地址（作为 OAuth 的 canonical resource 标识）。 */
@@ -99,4 +115,12 @@ val McpServerConfig.serverUrl: String
     get() = when (this) {
         is McpServerConfig.SseTransportServer -> url
         is McpServerConfig.StreamableHTTPServer -> url
+        is McpServerConfig.StdioTransportServer -> buildString {
+            append("stdio://")
+            append(command.trim())
+            if (args.isNotEmpty()) {
+                append(' ')
+                append(args.joinToString(" "))
+            }
+        }
     }

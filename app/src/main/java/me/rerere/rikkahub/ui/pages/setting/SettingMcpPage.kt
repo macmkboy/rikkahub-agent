@@ -34,6 +34,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +43,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SecondaryTabRow
@@ -80,6 +83,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.InputSchema
@@ -102,6 +106,8 @@ import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
 import me.rerere.rikkahub.data.ai.mcp.McpStatus
 import me.rerere.rikkahub.data.ai.mcp.McpTool
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.data.repository.splitCommandTokens
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.FormItem
 import me.rerere.rikkahub.ui.components.ui.Switch
@@ -387,6 +393,7 @@ private fun McpServerItem(
                             when (item) {
                                 is McpServerConfig.SseTransportServer -> Text("SSE")
                                 is McpServerConfig.StreamableHTTPServer -> Text("Streamable HTTP")
+                                is McpServerConfig.StdioTransportServer -> Text("Stdio (Rootfs)")
                             }
                         }
                     }
@@ -515,9 +522,13 @@ private fun McpServerConfigModal(state: EditState<McpServerConfig>) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                 ) {
+                    val canSave = config.commonOptions.name.isNotBlank() &&
+                        isValidMcpName(config.commonOptions.name) &&
+                        (config !is McpServerConfig.StdioTransportServer || config.command.isNotBlank())
                     TextButton(
+                        enabled = canSave,
                         onClick = {
-                            if (config.commonOptions.name.isNotBlank() && isValidMcpName(config.commonOptions.name)) {
+                            if (canSave) {
                                 state.confirm()
                             }
                         }
@@ -563,15 +574,9 @@ private fun McpCommonOptionsConfigure(
                     checked = config.commonOptions.enable,
                     onCheckedChange = { enabled ->
                         update(
-                            when (config) {
-                                is McpServerConfig.SseTransportServer -> config.copy(
-                                    commonOptions = config.commonOptions.copy(enable = enabled)
-                                )
-
-                                is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                    commonOptions = config.commonOptions.copy(enable = enabled)
-                                )
-                            }
+                            config.clone(
+                                commonOptions = config.commonOptions.copy(enable = enabled)
+                            )
                         )
                     }
                 )
@@ -594,15 +599,9 @@ private fun McpCommonOptionsConfigure(
                 value = config.commonOptions.name,
                 onValueChange = { name ->
                     update(
-                        when (config) {
-                            is McpServerConfig.SseTransportServer -> config.copy(
-                                commonOptions = config.commonOptions.copy(name = name)
-                            )
-
-                            is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                commonOptions = config.commonOptions.copy(name = name)
-                            )
-                        }
+                        config.clone(
+                            commonOptions = config.commonOptions.copy(name = name)
+                        )
                     )
                 },
                 label = { Text(stringResource(R.string.setting_mcp_page_name)) },
@@ -628,11 +627,13 @@ private fun McpCommonOptionsConfigure(
         ) {
             val transportTypes = listOf(
                 "Streamable HTTP",
-                "SSE"
+                "SSE",
+                "Stdio"
             )
             val currentTypeIndex = when (config) {
                 is McpServerConfig.StreamableHTTPServer -> 0
                 is McpServerConfig.SseTransportServer -> 1
+                is McpServerConfig.StdioTransportServer -> 2
             }
 
             SingleChoiceSegmentedButtonRow(
@@ -643,23 +644,27 @@ private fun McpCommonOptionsConfigure(
                         shape = SegmentedButtonDefaults.itemShape(index, transportTypes.size),
                         onClick = {
                             if (index != currentTypeIndex) {
+                                val existingUrl = when (config) {
+                                    is McpServerConfig.SseTransportServer -> config.url
+                                    is McpServerConfig.StreamableHTTPServer -> config.url
+                                    is McpServerConfig.StdioTransportServer -> ""
+                                }
                                 val newConfig = when (index) {
                                     0 -> McpServerConfig.StreamableHTTPServer(
                                         id = config.id,
                                         commonOptions = config.commonOptions,
-                                        url = when (config) {
-                                            is McpServerConfig.SseTransportServer -> config.url
-                                            is McpServerConfig.StreamableHTTPServer -> config.url
-                                        }
+                                        url = existingUrl,
                                     )
 
                                     1 -> McpServerConfig.SseTransportServer(
                                         id = config.id,
                                         commonOptions = config.commonOptions,
-                                        url = when (config) {
-                                            is McpServerConfig.SseTransportServer -> config.url
-                                            is McpServerConfig.StreamableHTTPServer -> config.url
-                                        }
+                                        url = existingUrl,
+                                    )
+
+                                    2 -> McpServerConfig.StdioTransportServer(
+                                        id = config.id,
+                                        commonOptions = config.commonOptions,
                                     )
 
                                     else -> config
@@ -669,7 +674,7 @@ private fun McpCommonOptionsConfigure(
                         },
                         selected = index == currentTypeIndex
                     ) {
-                        Text(type)
+                        Text(type, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -677,6 +682,160 @@ private fun McpCommonOptionsConfigure(
 
         HorizontalDivider()
 
+        if (config is McpServerConfig.StdioTransportServer) {
+            val workspaceRepo = koinInject<WorkspaceRepository>()
+            val workspaces by workspaceRepo.listFlow().collectAsStateWithLifecycle(initialValue = emptyList())
+            var workspaceMenuExpanded by remember { mutableStateOf(false) }
+            var argsText by remember(config.id) { mutableStateOf(config.args.joinToString(" ")) }
+
+            FormItem(
+                label = { Text("Command (Linux Rootfs)") },
+                description = { Text("Executable or command inside the Linux workspace rootfs (e.g. /usr/bin/repomix or repomix).") },
+            ) {
+                OutlinedTextField(
+                    value = config.command,
+                    onValueChange = { cmd -> update(config.copy(command = cmd)) },
+                    label = { Text("Command") },
+                    placeholder = { Text("/usr/bin/repomix") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            FormItem(
+                label = { Text("Arguments") },
+                description = { Text("Space-separated command arguments (quotes supported), e.g. --mcp") },
+            ) {
+                OutlinedTextField(
+                    value = argsText,
+                    onValueChange = { raw ->
+                        argsText = raw
+                        update(config.copy(args = splitCommandTokens(raw)))
+                    },
+                    label = { Text("Arguments") },
+                    placeholder = { Text("--mcp") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            FormItem(
+                label = { Text("Working Directory") },
+                description = { Text("Optional relative directory inside /workspace (leave empty for /workspace).") },
+            ) {
+                OutlinedTextField(
+                    value = config.cwd,
+                    onValueChange = { cwd -> update(config.copy(cwd = cwd)) },
+                    label = { Text("Working Directory") },
+                    placeholder = { Text(".") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            FormItem(
+                label = { Text("Rootfs Workspace") },
+                description = { Text("Select which installed Linux rootfs runs this stdio MCP server.") },
+            ) {
+                val selectedWsName = if (config.workspaceId.isBlank()) {
+                    "Auto (Active Workspace)"
+                } else {
+                    workspaces.firstOrNull { it.id == config.workspaceId }
+                        ?.let { "${it.name} (${it.shellStatus})" }
+                        ?: config.workspaceId
+                }
+                Box {
+                    OutlinedButton(
+                        onClick = { workspaceMenuExpanded = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(selectedWsName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    DropdownMenu(
+                        expanded = workspaceMenuExpanded,
+                        onDismissRequest = { workspaceMenuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Auto (Active Workspace)") },
+                            onClick = {
+                                workspaceMenuExpanded = false
+                                update(config.copy(workspaceId = ""))
+                            },
+                        )
+                        workspaces.forEach { ws ->
+                            DropdownMenuItem(
+                                text = { Text("${ws.name} (${ws.shellStatus})") },
+                                onClick = {
+                                    workspaceMenuExpanded = false
+                                    update(config.copy(workspaceId = ws.id))
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            FormItem(
+                label = { Text("Environment Variables") },
+                description = { Text("Optional environment variables passed to the stdio process.") },
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    config.env.forEachIndexed { index, pair ->
+                        var envName by remember(index, pair.first) { mutableStateOf(pair.first) }
+                        var envVal by remember(index, pair.second) { mutableStateOf(pair.second) }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                OutlinedTextField(
+                                    value = envName,
+                                    onValueChange = {
+                                        envName = it
+                                        val updated = config.env.toMutableList()
+                                        updated[index] = it.trim() to updated[index].second
+                                        update(config.copy(env = updated))
+                                    },
+                                    label = { Text("Name") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = envVal,
+                                    onValueChange = {
+                                        envVal = it
+                                        val updated = config.env.toMutableList()
+                                        updated[index] = updated[index].first to it
+                                        update(config.copy(env = updated))
+                                    },
+                                    label = { Text("Value") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            IconButton(onClick = {
+                                val updated = config.env.toMutableList()
+                                updated.removeAt(index)
+                                update(config.copy(env = updated))
+                            }) {
+                                Icon(HugeIcons.Delete01, contentDescription = stringResource(R.string.setting_mcp_page_delete))
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = { update(config.copy(env = config.env + ("" to ""))) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(HugeIcons.Add01, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add Environment Variable")
+                    }
+                }
+            }
+        } else {
         // 服务器地址配置
         FormItem(
             label = {
@@ -687,6 +846,7 @@ private fun McpCommonOptionsConfigure(
                     when (config) {
                         is McpServerConfig.SseTransportServer -> stringResource(R.string.setting_mcp_page_sse_url_desc)
                         is McpServerConfig.StreamableHTTPServer -> stringResource(R.string.setting_mcp_page_streamable_http_url_desc)
+                        is McpServerConfig.StdioTransportServer -> ""
                     }
                 )
             }
@@ -695,12 +855,14 @@ private fun McpCommonOptionsConfigure(
                 value = when (config) {
                     is McpServerConfig.SseTransportServer -> config.url
                     is McpServerConfig.StreamableHTTPServer -> config.url
+                    is McpServerConfig.StdioTransportServer -> ""
                 },
                 onValueChange = { url ->
                     update(
                         when (config) {
                             is McpServerConfig.SseTransportServer -> config.copy(url = url)
                             is McpServerConfig.StreamableHTTPServer -> config.copy(url = url)
+                            is McpServerConfig.StdioTransportServer -> config
                         }
                     )
                 },
@@ -711,6 +873,7 @@ private fun McpCommonOptionsConfigure(
                         when (config) {
                             is McpServerConfig.SseTransportServer -> stringResource(R.string.setting_mcp_page_sse_url_placeholder)
                             is McpServerConfig.StreamableHTTPServer -> stringResource(R.string.setting_mcp_page_streamable_http_url_placeholder)
+                            is McpServerConfig.StdioTransportServer -> ""
                         }
                     )
                 }
@@ -750,15 +913,9 @@ private fun McpCommonOptionsConfigure(
                                     updatedHeaders[index] =
                                         it.trim() to updatedHeaders[index].second
                                     update(
-                                        when (config) {
-                                            is McpServerConfig.SseTransportServer -> config.copy(
-                                                commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                            )
-
-                                            is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                                commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                            )
-                                        }
+                                        config.clone(
+                                            commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                                        )
                                     )
                                 },
                                 label = { Text(stringResource(R.string.setting_mcp_page_header_name)) },
@@ -774,15 +931,9 @@ private fun McpCommonOptionsConfigure(
                                         config.commonOptions.headers.toMutableList()
                                     updatedHeaders[index] = updatedHeaders[index].first to it.trim()
                                     update(
-                                        when (config) {
-                                            is McpServerConfig.SseTransportServer -> config.copy(
-                                                commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                            )
-
-                                            is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                                commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                            )
-                                        }
+                                        config.clone(
+                                            commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                                        )
                                     )
                                 },
                                 label = { Text(stringResource(R.string.setting_mcp_page_header_value)) },
@@ -803,15 +954,9 @@ private fun McpCommonOptionsConfigure(
                             val updatedHeaders = config.commonOptions.headers.toMutableList()
                             updatedHeaders.removeAt(index)
                             update(
-                                when (config) {
-                                    is McpServerConfig.SseTransportServer -> config.copy(
-                                        commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                    )
-
-                                    is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                        commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                    )
-                                }
+                                config.clone(
+                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                                )
                             )
                         }) {
                             Icon(
@@ -827,15 +972,9 @@ private fun McpCommonOptionsConfigure(
                         val updatedHeaders = config.commonOptions.headers.toMutableList()
                         updatedHeaders.add("" to "")
                         update(
-                            when (config) {
-                                is McpServerConfig.SseTransportServer -> config.copy(
-                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                )
-
-                                is McpServerConfig.StreamableHTTPServer -> config.copy(
-                                    commonOptions = config.commonOptions.copy(headers = updatedHeaders)
-                                )
-                            }
+                            config.clone(
+                                commonOptions = config.commonOptions.copy(headers = updatedHeaders)
+                            )
                         )
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -848,6 +987,7 @@ private fun McpCommonOptionsConfigure(
                     Text(stringResource(R.string.setting_mcp_page_add_header))
                 }
             }
+        }
         }
     }
 }
@@ -1024,15 +1164,34 @@ private fun parseMcpServersFromJson(json: String): List<McpServerConfig> {
     val mcpServers = root["mcpServers"]?.jsonObject ?: return emptyList()
     return mcpServers.entries.mapNotNull { (name, element) ->
         val obj = element.jsonObject
-        val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: "streamable_http"
-        val url = obj["url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-        val headers = obj["headers"]?.jsonObject?.entries?.map { (k, v) ->
-            k to (v.jsonPrimitive.contentOrNull ?: "")
-        } ?: emptyList()
-        val commonOptions = McpCommonOptions(name = name, headers = headers)
-        when (type) {
-            "sse" -> McpServerConfig.SseTransportServer(commonOptions = commonOptions, url = url)
-            else -> McpServerConfig.StreamableHTTPServer(commonOptions = commonOptions, url = url)
+        val type = obj["type"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+        val command = obj["command"]?.jsonPrimitive?.contentOrNull?.trim()
+        if (type == "stdio" || !command.isNullOrBlank()) {
+            val cmd = command?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val args = obj["args"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+            val env = obj["env"]?.jsonObject?.entries?.map { (k, v) ->
+                k to (v.jsonPrimitive.contentOrNull ?: "")
+            }.orEmpty()
+            val cwd = obj["cwd"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val workspaceId = obj["workspace_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            McpServerConfig.StdioTransportServer(
+                commonOptions = McpCommonOptions(name = name),
+                command = cmd,
+                args = args,
+                env = env,
+                workspaceId = workspaceId,
+                cwd = cwd,
+            )
+        } else {
+            val url = obj["url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val headers = obj["headers"]?.jsonObject?.entries?.map { (k, v) ->
+                k to (v.jsonPrimitive.contentOrNull ?: "")
+            } ?: emptyList()
+            val commonOptions = McpCommonOptions(name = name, headers = headers)
+            when (type ?: "streamable_http") {
+                "sse" -> McpServerConfig.SseTransportServer(commonOptions = commonOptions, url = url)
+                else -> McpServerConfig.StreamableHTTPServer(commonOptions = commonOptions, url = url)
+            }
         }
     }
 }

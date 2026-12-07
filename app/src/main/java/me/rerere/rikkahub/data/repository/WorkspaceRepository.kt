@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.db.dao.WorkspaceDAO
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
@@ -404,6 +405,56 @@ class WorkspaceRepository(
         }
     }
 
+    suspend fun startStdioProcess(
+        workspaceId: String?,
+        command: String,
+        args: List<String> = emptyList(),
+        cwd: String = "",
+        env: Map<String, String> = emptyMap(),
+    ): Process = withContext(Dispatchers.IO) {
+        val execArgs = tokenizeStdioCommand(command, args)
+        require(execArgs.isNotEmpty()) { "Stdio MCP command is required" }
+
+        val workspace = resolveReadyWorkspace(workspaceId)
+        manager.ensureWorkspace(workspace.root)
+        manager.startRawProcess(
+            root = workspace.root,
+            execArgs = execArgs,
+            cwd = cwd,
+            env = env,
+            shellCompatibilityMode = workspace.shellCompatibilityMode,
+            extraMounts = workspace.extraBindMounts(),
+        )
+    }
+
+    private suspend fun resolveReadyWorkspace(explicitWorkspaceId: String?): WorkspaceEntity {
+        val explicitId = explicitWorkspaceId?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicitId != null) {
+            val entity = dao.getById(explicitId)
+                ?: error("Configured MCP workspace not found: $explicitId")
+            require(entity.shellStatus == WorkspaceShellStatus.READY.name && manager.hasRootfs(entity.root)) {
+                "Workspace '${entity.name}' rootfs is not ready (status=${entity.shellStatus})."
+            }
+            return entity
+        }
+        val activeAssistantWsId = settingsStore.settingsFlow.value
+            .getCurrentAssistant()
+            .workspaceId
+            ?.toString()
+        if (activeAssistantWsId != null) {
+            val activeEntity = dao.getById(activeAssistantWsId)
+            if (activeEntity != null &&
+                activeEntity.shellStatus == WorkspaceShellStatus.READY.name &&
+                manager.hasRootfs(activeEntity.root)
+            ) {
+                return activeEntity
+            }
+        }
+        return dao.getAll().firstOrNull {
+            it.shellStatus == WorkspaceShellStatus.READY.name && manager.hasRootfs(it.root)
+        } ?: error("No ready Linux rootfs workspace found. Install a workspace in Settings → Workspace first.")
+    }
+
     suspend fun delete(id: String): Boolean {
         val workspace = dao.getById(id) ?: return false
         dao.deleteById(id)
@@ -452,4 +503,69 @@ class WorkspaceRepository(
         private const val TAG = "WorkspaceRepository"
         private const val MAX_PREVIEW_BYTES = 512L * 1024
     }
+}
+
+/**
+ * Resolves the argv list for a rootfs stdio command. When [explicitArgs] is empty and the user
+ * entered a full command string like `repomix --mcp` or `/usr/bin/env FOO="a b" bar`, splits it
+ * with quote awareness so it executes cleanly via `exec "$@"` without spawning a login shell.
+ */
+internal fun tokenizeStdioCommand(
+    command: String,
+    explicitArgs: List<String> = emptyList(),
+): List<String> {
+    val trimmedCommand = command.trim()
+    if (trimmedCommand.isEmpty()) return emptyList()
+    if (explicitArgs.isNotEmpty()) {
+        return listOf(trimmedCommand) + explicitArgs
+    }
+    return splitCommandTokens(trimmedCommand)
+}
+
+internal fun splitCommandTokens(input: String): List<String> {
+    val tokens = mutableListOf<String>()
+    val current = StringBuilder()
+    var inToken = false
+    var quote: Char? = null
+    var escaping = false
+
+    for (ch in input) {
+        when {
+            escaping -> {
+                current.append(ch)
+                escaping = false
+                inToken = true
+            }
+            ch == '\\' && quote != '\'' -> {
+                escaping = true
+                inToken = true
+            }
+            quote != null -> {
+                if (ch == quote) {
+                    quote = null
+                } else {
+                    current.append(ch)
+                }
+            }
+            ch == '"' || ch == '\'' -> {
+                quote = ch
+                inToken = true
+            }
+            ch.isWhitespace() -> {
+                if (inToken) {
+                    tokens += current.toString()
+                    current.clear()
+                    inToken = false
+                }
+            }
+            else -> {
+                current.append(ch)
+                inToken = true
+            }
+        }
+    }
+    if (inToken) {
+        tokens += current.toString()
+    }
+    return tokens
 }

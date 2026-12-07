@@ -2127,7 +2127,7 @@
   <string name="setting_sub_agents_page_capabilities">Granted Capabilities</string>
   <string name="setting_sub_agents_page_capabilities_desc">Sub-agents operate in a restricted workspace sandbox by default. Grant opt-in capability suites below:</string>
   <string name="setting_sub_agents_page_tools">Role tools</string>
-  <string name="setting_sub_agents_page_tools_hint">Comma-separated list of explicit tool names to grant.</string>
+  <string name="setting_sub_agents_page_tools_hint">Select explicit tools to grant beyond the workspace sandbox and capability suites.</string>
 
   <!-- BrowserAiStripe redesign: outcome-aware, localized action trail -->
   <string name="browser_ai_stripe_stop">Stop</string>

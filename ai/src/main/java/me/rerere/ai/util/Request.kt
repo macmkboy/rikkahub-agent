@@ -58,8 +58,13 @@ fun Request.Builder.configureReferHeaders(url: String): Request.Builder {
 
 fun Request.Builder.configureSessionHeaders(url: String, sessionId: String?): Request.Builder = apply {
     if (sessionId != null) {
-        header("X-Session-ID", sessionId)
-        if (url.toHttpUrl().host == "opencode.ai") {
+        val host = url.toHttpUrl().host
+        // InternAI's edge WAF rejects unexpected session headers on some chat payloads;
+        // omit X-Session-ID there so live chat headers match Test Connection.
+        if (!host.endsWith("intern-ai.org.cn", ignoreCase = true)) {
+            header("X-Session-ID", sessionId)
+        }
+        if (host == "opencode.ai") {
             header("x-opencode-session", sessionId)
         }
     }

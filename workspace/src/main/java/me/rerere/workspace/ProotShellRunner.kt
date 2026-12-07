@@ -133,7 +133,7 @@ class ProotShellRunner(
             "/usr/bin/env",
             "-i",
             "HOME=/root",
-            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PATH=/root/.local/bin:/root/.npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "TERM=xterm-256color",
             "LANG=C.UTF-8",
             "LC_ALL=C.UTF-8",
@@ -141,16 +141,36 @@ class ProotShellRunner(
             "CI=true",
             "NO_COLOR=1",
             "PAGER=cat",
-            "/bin/bash",
-            "-l",
-            "-c",
-            if (pidFilePath != null) TRACKED_SCRIPT else EXEC_SCRIPT,
-            "rikkahub",
-            context.prootCwd(),
-            context.command,
         )
-        if (pidFilePath != null) {
-            command += pidFilePath
+        context.extraEnv.forEach { (key, value) ->
+            if (key.isNotBlank()) {
+                command += "$key=$value"
+            }
+        }
+        if (context.execArgs.isNotEmpty()) {
+            // Non-login /bin/sh + exec avoids login banners/MOTD on stdout so binary/JSON-RPC
+            // stdio servers (e.g. MCP stdio) get clean unbuffered pipes.
+            command += listOf(
+                "/bin/sh",
+                "-c",
+                EXEC_ARGV_SCRIPT,
+                "rikkahub",
+                context.prootCwd(),
+            )
+            command += context.execArgs
+        } else {
+            command += listOf(
+                "/bin/bash",
+                "-l",
+                "-c",
+                if (pidFilePath != null) TRACKED_SCRIPT else EXEC_SCRIPT,
+                "rikkahub",
+                context.prootCwd(),
+                context.command,
+            )
+            if (pidFilePath != null) {
+                command += pidFilePath
+            }
         }
         return command
     }
@@ -174,6 +194,8 @@ class ProotShellRunner(
 
         // 命令通过位置参数传入, 避免任何转义; eval "$2" 对命令文本只求值一次, 等价于 bash -c "$cmd"
         private const val EXEC_SCRIPT = "cd -- \"\$1\" && eval \"\$2\""
+
+        private const val EXEC_ARGV_SCRIPT = "cd -- \"\$1\" && shift && exec \"\$@\""
 
         // 先把 shell 与 PRoot 的进程号写入 $3, 终止时据此给整组进程发信号, 见 terminateProot
         private const val TRACKED_SCRIPT = "echo \"\$\$ \$PPID\" > \"\$3\"; $EXEC_SCRIPT"

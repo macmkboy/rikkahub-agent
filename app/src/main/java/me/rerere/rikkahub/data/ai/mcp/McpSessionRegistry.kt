@@ -37,6 +37,7 @@ import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.InputSchema
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
@@ -99,6 +100,7 @@ internal class McpSessionRegistry(
     private val httpClient: HttpClient,
     private val oauthCoordinator: McpOAuthCoordinator,
     private val statusStore: McpStatusStore,
+    private val workspaceRepository: WorkspaceRepository? = null,
 ) {
     private val sessions = ConcurrentHashMap<Uuid, McpSession>()
 
@@ -475,6 +477,21 @@ internal class McpSessionRegistry(
             client = httpClient,
             requestBuilder = { appendResolvedHeaders(config) },
         )
+
+        is McpServerConfig.StdioTransportServer -> ProotStdioClientTransport(
+            label = config.commonOptions.name,
+            startProcess = {
+                val repo = workspaceRepository
+                    ?: error("WorkspaceRepository unavailable for stdio MCP server")
+                repo.startStdioProcess(
+                    workspaceId = config.workspaceId.takeIf { it.isNotBlank() },
+                    command = config.command,
+                    args = config.args,
+                    cwd = config.cwd,
+                    env = config.env.filter { it.first.isNotBlank() }.toMap(),
+                )
+            },
+        )
     }
 
     private fun HttpRequestBuilder.appendResolvedHeaders(config: McpServerConfig) {
@@ -502,16 +519,27 @@ internal data class McpConnectionKey(
     val serverUrl: String,
     val clientName: String,
     val headers: List<Pair<String, String>>,
+    val stdioCommand: String = "",
+    val stdioArgs: List<String> = emptyList(),
+    val stdioEnv: List<Pair<String, String>> = emptyList(),
+    val stdioWorkspaceId: String = "",
+    val stdioCwd: String = "",
 )
 
 internal fun McpServerConfig.connectionKey(): McpConnectionKey = McpConnectionKey(
     transportType = when (this) {
         is McpServerConfig.SseTransportServer -> "sse"
         is McpServerConfig.StreamableHTTPServer -> "streamable_http"
+        is McpServerConfig.StdioTransportServer -> "stdio"
     },
     serverUrl = serverUrl,
     clientName = commonOptions.name,
     headers = resolvedHeaders(),
+    stdioCommand = (this as? McpServerConfig.StdioTransportServer)?.command?.trim().orEmpty(),
+    stdioArgs = (this as? McpServerConfig.StdioTransportServer)?.args.orEmpty(),
+    stdioEnv = (this as? McpServerConfig.StdioTransportServer)?.env.orEmpty(),
+    stdioWorkspaceId = (this as? McpServerConfig.StdioTransportServer)?.workspaceId?.trim().orEmpty(),
+    stdioCwd = (this as? McpServerConfig.StdioTransportServer)?.cwd?.trim().orEmpty(),
 )
 
 private fun hasSameConnectionParameters(

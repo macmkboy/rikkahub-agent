@@ -133,7 +133,7 @@ class ChatCompletionsAPI(
                 json.parseToJsonElement(bodyStr).parseErrorDetail(statusCode = response.code, rawBody = bodyStr)
             }.getOrNull()
             throw parsedError ?: HttpException(
-                "HTTP ${response.code}: ${bodyStr.take(300).replace(Regex("<[^>]*>"), " ").trim().ifBlank { response.message }}",
+                formatHttpErrorBody(response.code, bodyStr, response.message),
                 statusCode = response.code,
             )
         }
@@ -364,9 +364,11 @@ class ChatCompletionsAPI(
                 } catch (e: Throwable) {
                     Log.w(TAG, "onFailure: failed to parse from $bodyRaw", e)
                     val status = response?.code
-                    val snippet = bodyRaw?.take(300)?.replace(Regex("<[^>]*>"), " ")?.trim()
                     exception = if (status != null) {
-                        me.rerere.ai.util.HttpException("HTTP $status: ${snippet?.ifBlank { response.message } ?: response.message}", statusCode = status)
+                        me.rerere.ai.util.HttpException(
+                            formatHttpErrorBody(status, bodyRaw, response.message),
+                            statusCode = status,
+                        )
                     } else {
                         e
                     }
@@ -1217,4 +1219,36 @@ internal fun ensureRequestEndsWithUserTurn(messages: JsonArray): JsonArray {
         put("role", "user")
         put("content", "Continue.")
     })
+}
+
+private val htmlStyleOrScriptRegex = Regex(
+    "<(?:style|script)[^>]*>.*?</(?:style|script)>",
+    setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+)
+
+private val htmlTagRegex = Regex("<[^>]*>")
+private val whitespaceRunRegex = Regex("\\s+")
+
+internal fun formatHttpErrorBody(
+    statusCode: Int,
+    rawBody: String?,
+    fallbackMessage: String,
+): String {
+    val body = rawBody.orEmpty()
+    val looksHtml = body.contains("<html", ignoreCase = true) ||
+        body.contains("<!doctype", ignoreCase = true) ||
+        body.contains("<style", ignoreCase = true)
+    val visibleText = body
+        .replace(htmlStyleOrScriptRegex, " ")
+        .replace(htmlTagRegex, " ")
+        .replace(whitespaceRunRegex, " ")
+        .trim()
+        .take(300)
+        .ifBlank { fallbackMessage.ifBlank { "Request rejected" } }
+    val wafHint = if (statusCode == 405 && looksHtml) {
+        " (Blocked by upstream WAF/gateway — coding/shell content or tools in the conversation triggered the provider's firewall; Test Connection passes because it sends only 'hello'.)"
+    } else {
+        ""
+    }
+    return "HTTP $statusCode: $visibleText$wafHint"
 }
