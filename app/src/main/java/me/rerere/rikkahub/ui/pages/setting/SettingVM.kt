@@ -18,7 +18,6 @@ class SettingVM(
 ) :
     ViewModel() {
     val settings: StateFlow<Settings> = settingsStore.settingsFlow
-        .stateIn(viewModelScope, SharingStarted.Lazily, Settings(init = true, providers = emptyList()))
 
     val launchCount: StateFlow<Int> = settingsStore.launchCountFlow
         .stateIn(viewModelScope, SharingStarted.Lazily, 0)

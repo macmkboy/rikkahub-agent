@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.datastore
 
+import androidx.datastore.preferences.core.mutablePreferencesOf
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -11,6 +12,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.uuid.Uuid
 
 class PreferencesStoreTest {
     @Test
@@ -142,5 +144,73 @@ class PreferencesStoreTest {
         assertEquals(5, decoded.ultraCodeMaxCycles)
         assertEquals(4, decoded.ultraCodeMaxWorkers)
         assertEquals(2, decoded.ultraCodeMaxRetries)
+    }
+
+    @Test
+    fun `every serializable Settings property is registered in SETTINGS_FIELDS`() {
+        val serializedKeys = JsonInstant.parseToJsonElement(
+            JsonInstant.encodeToString(Settings())
+        ).jsonObject.keys
+        val registeredFields = SETTINGS_FIELDS.map { it.property.name }.toSet()
+
+        assertEquals(serializedKeys, registeredFields)
+    }
+
+    @Test
+    fun `harness settings including streamIdleTimeoutSeconds persist across DataStore putSettings and toSettings`() {
+        val customFallbackId = Uuid.random()
+        val custom = Settings(
+            fallbackModelId = customFallbackId,
+            streamIdleTimeoutSeconds = 180,
+            subAgentWorktreeIsolation = false,
+            maxToolsSoftCap = 64,
+            enableExtractiveCompactionFallback = false,
+            enableLocalSlmAuxWorker = false,
+            enableToolOutputTruncation = false,
+            toolOutputMaxChars = 32_000,
+            enableUpstreamContextDiscovery = false,
+            agent2ContextBrokerMaxTokens = 64_000,
+            enableProjectCartography = false,
+            enableFileIntelligence = false,
+            enableVerificationLedger = false,
+            enableDynamicSkillsSelector = false,
+            enableUltraCodeEngine = true,
+            ultraCodeMaxCycles = 9,
+            ultraCodeMaxWorkers = 6,
+            ultraCodeMaxRetries = 4,
+        )
+        val prefs = mutablePreferencesOf()
+        prefs.putSettings(custom)
+
+        val restored = prefs.toSettings()
+
+        assertEquals(customFallbackId, restored.fallbackModelId)
+        assertEquals(180, restored.streamIdleTimeoutSeconds)
+        assertFalse(restored.subAgentWorktreeIsolation)
+        assertEquals(64, restored.maxToolsSoftCap)
+        assertFalse(restored.enableExtractiveCompactionFallback)
+        assertFalse(restored.enableLocalSlmAuxWorker)
+        assertFalse(restored.enableToolOutputTruncation)
+        assertEquals(32_000, restored.toolOutputMaxChars)
+        assertFalse(restored.enableUpstreamContextDiscovery)
+        assertEquals(64_000, restored.agent2ContextBrokerMaxTokens)
+        assertFalse(restored.enableProjectCartography)
+        assertFalse(restored.enableFileIntelligence)
+        assertFalse(restored.enableVerificationLedger)
+        assertFalse(restored.enableDynamicSkillsSelector)
+        assertTrue(restored.enableUltraCodeEngine)
+        assertEquals(9, restored.ultraCodeMaxCycles)
+        assertEquals(6, restored.ultraCodeMaxWorkers)
+        assertEquals(4, restored.ultraCodeMaxRetries)
+
+        val disabled = custom.copy(
+            streamIdleTimeoutSeconds = 0,
+            fallbackModelId = null,
+        )
+        prefs.putSettings(disabled, custom)
+        val restoredDisabled = prefs.toSettings()
+
+        assertEquals(0, restoredDisabled.streamIdleTimeoutSeconds)
+        assertNull(restoredDisabled.fallbackModelId)
     }
 }

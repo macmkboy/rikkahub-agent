@@ -204,6 +204,32 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
             encode = { it.preferenceName },
             decode = { AiLogLevel.fromPreference(it) }
         ),
+
+        // Agent Harness & Resiliency 设置
+        SettingsField(
+            FALLBACK_MODEL_ID,
+            Settings::fallbackModelId,
+            { copy(fallbackModelId = it) },
+            encode = { it?.toString() },
+            decode = { Uuid.parse(it) },
+        ),
+        plain(STREAM_IDLE_TIMEOUT_SECONDS, Settings::streamIdleTimeoutSeconds) { copy(streamIdleTimeoutSeconds = it) },
+        plain(SUB_AGENT_WORKTREE_ISOLATION, Settings::subAgentWorktreeIsolation) { copy(subAgentWorktreeIsolation = it) },
+        plain(MAX_TOOLS_SOFT_CAP, Settings::maxToolsSoftCap) { copy(maxToolsSoftCap = it) },
+        plain(ENABLE_EXTRACTIVE_COMPACTION_FALLBACK, Settings::enableExtractiveCompactionFallback) { copy(enableExtractiveCompactionFallback = it) },
+        plain(ENABLE_LOCAL_SLM_AUX_WORKER, Settings::enableLocalSlmAuxWorker) { copy(enableLocalSlmAuxWorker = it) },
+        plain(ENABLE_TOOL_OUTPUT_TRUNCATION, Settings::enableToolOutputTruncation) { copy(enableToolOutputTruncation = it) },
+        plain(TOOL_OUTPUT_MAX_CHARS, Settings::toolOutputMaxChars) { copy(toolOutputMaxChars = it) },
+        plain(ENABLE_UPSTREAM_CONTEXT_DISCOVERY, Settings::enableUpstreamContextDiscovery) { copy(enableUpstreamContextDiscovery = it) },
+        plain(AGENT2_CONTEXT_BROKER_MAX_TOKENS, Settings::agent2ContextBrokerMaxTokens) { copy(agent2ContextBrokerMaxTokens = it) },
+        plain(ENABLE_PROJECT_CARTOGRAPHY, Settings::enableProjectCartography) { copy(enableProjectCartography = it) },
+        plain(ENABLE_FILE_INTELLIGENCE, Settings::enableFileIntelligence) { copy(enableFileIntelligence = it) },
+        plain(ENABLE_VERIFICATION_LEDGER, Settings::enableVerificationLedger) { copy(enableVerificationLedger = it) },
+        plain(ENABLE_DYNAMIC_SKILLS_SELECTOR, Settings::enableDynamicSkillsSelector) { copy(enableDynamicSkillsSelector = it) },
+        plain(ENABLE_ULTRA_CODE_ENGINE, Settings::enableUltraCodeEngine) { copy(enableUltraCodeEngine = it) },
+        plain(ULTRA_CODE_MAX_CYCLES, Settings::ultraCodeMaxCycles) { copy(ultraCodeMaxCycles = it) },
+        plain(ULTRA_CODE_MAX_WORKERS, Settings::ultraCodeMaxWorkers) { copy(ultraCodeMaxWorkers = it) },
+        plain(ULTRA_CODE_MAX_RETRIES, Settings::ultraCodeMaxRetries) { copy(ultraCodeMaxRetries = it) },
     )
 }
 

@@ -206,6 +206,26 @@ class SettingsStore internal constructor(
         val SUB_AGENTS = stringPreferencesKey("sub_agents")
         val AI_LOG_LEVEL = stringPreferencesKey("ai_log_level")
 
+        // Agent Harness & Resiliency 设置
+        val FALLBACK_MODEL_ID = stringPreferencesKey("fallback_model_id")
+        val STREAM_IDLE_TIMEOUT_SECONDS = intPreferencesKey("stream_idle_timeout_seconds")
+        val SUB_AGENT_WORKTREE_ISOLATION = booleanPreferencesKey("sub_agent_worktree_isolation")
+        val MAX_TOOLS_SOFT_CAP = intPreferencesKey("max_tools_soft_cap")
+        val ENABLE_EXTRACTIVE_COMPACTION_FALLBACK = booleanPreferencesKey("enable_extractive_compaction_fallback")
+        val ENABLE_LOCAL_SLM_AUX_WORKER = booleanPreferencesKey("enable_local_slm_aux_worker")
+        val ENABLE_TOOL_OUTPUT_TRUNCATION = booleanPreferencesKey("enable_tool_output_truncation")
+        val TOOL_OUTPUT_MAX_CHARS = intPreferencesKey("tool_output_max_chars")
+        val ENABLE_UPSTREAM_CONTEXT_DISCOVERY = booleanPreferencesKey("enable_upstream_context_discovery")
+        val AGENT2_CONTEXT_BROKER_MAX_TOKENS = intPreferencesKey("agent2_context_broker_max_tokens")
+        val ENABLE_PROJECT_CARTOGRAPHY = booleanPreferencesKey("enable_project_cartography")
+        val ENABLE_FILE_INTELLIGENCE = booleanPreferencesKey("enable_file_intelligence")
+        val ENABLE_VERIFICATION_LEDGER = booleanPreferencesKey("enable_verification_ledger")
+        val ENABLE_DYNAMIC_SKILLS_SELECTOR = booleanPreferencesKey("enable_dynamic_skills_selector")
+        val ENABLE_ULTRA_CODE_ENGINE = booleanPreferencesKey("enable_ultra_code_engine")
+        val ULTRA_CODE_MAX_CYCLES = intPreferencesKey("ultra_code_max_cycles")
+        val ULTRA_CODE_MAX_WORKERS = intPreferencesKey("ultra_code_max_workers")
+        val ULTRA_CODE_MAX_RETRIES = intPreferencesKey("ultra_code_max_retries")
+
         // Uses the same DataStore singleton without starting settings flows or requiring Koin.
         internal suspend fun restoreBeforeInitialization(context: Context, settings: Settings, launchCount: Int) {
             require(!settings.init) { "Cannot restore uninitialized settings" }

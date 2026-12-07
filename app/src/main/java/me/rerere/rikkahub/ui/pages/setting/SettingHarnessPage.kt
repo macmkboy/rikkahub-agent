@@ -20,6 +20,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,8 +56,14 @@ import kotlin.math.roundToInt
 fun SettingHarnessPage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var watchdogTimeoutText by remember(settings.streamIdleTimeoutSeconds) {
+    var watchdogFieldFocused by remember { mutableStateOf(false) }
+    var watchdogTimeoutText by remember {
         mutableStateOf(settings.streamIdleTimeoutSeconds.toString())
+    }
+    LaunchedEffect(settings.streamIdleTimeoutSeconds, watchdogFieldFocused) {
+        if (!watchdogFieldFocused) {
+            watchdogTimeoutText = settings.streamIdleTimeoutSeconds.toString()
+        }
     }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -135,6 +142,7 @@ fun SettingHarnessPage(vm: SettingVM = koinViewModel()) {
                                 Slider(
                                     value = settings.streamIdleTimeoutSeconds.toFloat().coerceIn(0f, 300f),
                                     onValueChange = { newVal ->
+                                        if (settings.init) return@Slider
                                         val rounded = (newVal / 5f).roundToInt() * 5
                                         watchdogTimeoutText = rounded.toString()
                                         vm.updateSettings { current ->
@@ -149,11 +157,13 @@ fun SettingHarnessPage(vm: SettingVM = koinViewModel()) {
                                     value = watchdogTimeoutText,
                                     onValueChange = { value ->
                                         watchdogTimeoutText = value.filter(Char::isDigit)
-                                        watchdogTimeoutText.toIntOrNull()?.let { parsed ->
-                                            val normalized = parsed.coerceAtLeast(0)
-                                            if (normalized != settings.streamIdleTimeoutSeconds) {
-                                                vm.updateSettings { current ->
-                                                    current.copy(streamIdleTimeoutSeconds = normalized)
+                                        if (!settings.init) {
+                                            watchdogTimeoutText.toIntOrNull()?.let { parsed ->
+                                                val normalized = parsed.coerceAtLeast(0)
+                                                if (normalized != settings.streamIdleTimeoutSeconds) {
+                                                    vm.updateSettings { current ->
+                                                        current.copy(streamIdleTimeoutSeconds = normalized)
+                                                    }
                                                 }
                                             }
                                         }
@@ -165,15 +175,15 @@ fun SettingHarnessPage(vm: SettingVM = koinViewModel()) {
                                         .fillMaxWidth()
                                         .padding(top = 8.dp)
                                         .onFocusChanged { focusState ->
-                                            if (!focusState.isFocused) {
+                                            val wasFocused = watchdogFieldFocused
+                                            watchdogFieldFocused = focusState.isFocused
+                                            if (wasFocused && !focusState.isFocused && !settings.init) {
                                                 val normalized = watchdogTimeoutText.toIntOrNull()
                                                     ?.coerceAtLeast(0)
                                                     ?: settings.streamIdleTimeoutSeconds
                                                 watchdogTimeoutText = normalized.toString()
-                                                vm.updateSettings { current ->
-                                                    if (current.streamIdleTimeoutSeconds == normalized) {
-                                                        current
-                                                    } else {
+                                                if (normalized != settings.streamIdleTimeoutSeconds) {
+                                                    vm.updateSettings { current ->
                                                         current.copy(streamIdleTimeoutSeconds = normalized)
                                                     }
                                                 }

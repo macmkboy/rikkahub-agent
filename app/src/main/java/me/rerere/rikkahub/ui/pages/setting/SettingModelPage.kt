@@ -24,6 +24,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -329,11 +330,23 @@ private fun ResponseStreamRetrySettingItem(
     settings: Settings,
     vm: SettingVM,
 ) {
-    var maxRetries by remember(settings.responseStreamMaxRetries) {
+    var maxRetriesFocused by remember { mutableStateOf(false) }
+    var maxRetries by remember {
         mutableStateOf(settings.responseStreamMaxRetries.toString())
     }
-    var watchdogTimeout by remember(settings.streamIdleTimeoutSeconds) {
+    LaunchedEffect(settings.responseStreamMaxRetries, maxRetriesFocused) {
+        if (!maxRetriesFocused) {
+            maxRetries = settings.responseStreamMaxRetries.toString()
+        }
+    }
+    var watchdogTimeoutFocused by remember { mutableStateOf(false) }
+    var watchdogTimeout by remember {
         mutableStateOf(settings.streamIdleTimeoutSeconds.toString())
+    }
+    LaunchedEffect(settings.streamIdleTimeoutSeconds, watchdogTimeoutFocused) {
+        if (!watchdogTimeoutFocused) {
+            watchdogTimeout = settings.streamIdleTimeoutSeconds.toString()
+        }
     }
 
     CardGroup {
@@ -348,11 +361,13 @@ private fun ResponseStreamRetrySettingItem(
                         value = maxRetries,
                         onValueChange = { value ->
                             maxRetries = value.filter(Char::isDigit)
-                            maxRetries.toIntOrNull()?.let { parsed ->
-                                val normalized = parsed.coerceAtLeast(0)
-                                if (normalized != settings.responseStreamMaxRetries) {
-                                    vm.updateSettings { current ->
-                                        current.copy(responseStreamMaxRetries = normalized)
+                            if (!settings.init) {
+                                maxRetries.toIntOrNull()?.let { parsed ->
+                                    val normalized = parsed.coerceAtLeast(0)
+                                    if (normalized != settings.responseStreamMaxRetries) {
+                                        vm.updateSettings { current ->
+                                            current.copy(responseStreamMaxRetries = normalized)
+                                        }
                                     }
                                 }
                             }
@@ -365,15 +380,15 @@ private fun ResponseStreamRetrySettingItem(
                         modifier = Modifier
                             .fillMaxWidth()
                             .onFocusChanged { focusState ->
-                                if (!focusState.isFocused) {
+                                val wasFocused = maxRetriesFocused
+                                maxRetriesFocused = focusState.isFocused
+                                if (wasFocused && !focusState.isFocused && !settings.init) {
                                     val normalized = maxRetries.toIntOrNull()
                                         ?.coerceAtLeast(0)
                                         ?: settings.responseStreamMaxRetries
                                     maxRetries = normalized.toString()
-                                    vm.updateSettings { current ->
-                                        if (current.responseStreamMaxRetries == normalized) {
-                                            current
-                                        } else {
+                                    if (normalized != settings.responseStreamMaxRetries) {
+                                        vm.updateSettings { current ->
                                             current.copy(responseStreamMaxRetries = normalized)
                                         }
                                     }
@@ -384,11 +399,13 @@ private fun ResponseStreamRetrySettingItem(
                         value = watchdogTimeout,
                         onValueChange = { value ->
                             watchdogTimeout = value.filter(Char::isDigit)
-                            watchdogTimeout.toIntOrNull()?.let { parsed ->
-                                val normalized = parsed.coerceAtLeast(0)
-                                if (normalized != settings.streamIdleTimeoutSeconds) {
-                                    vm.updateSettings { current ->
-                                        current.copy(streamIdleTimeoutSeconds = normalized)
+                            if (!settings.init) {
+                                watchdogTimeout.toIntOrNull()?.let { parsed ->
+                                    val normalized = parsed.coerceAtLeast(0)
+                                    if (normalized != settings.streamIdleTimeoutSeconds) {
+                                        vm.updateSettings { current ->
+                                            current.copy(streamIdleTimeoutSeconds = normalized)
+                                        }
                                     }
                                 }
                             }
@@ -401,15 +418,15 @@ private fun ResponseStreamRetrySettingItem(
                         modifier = Modifier
                             .fillMaxWidth()
                             .onFocusChanged { focusState ->
-                                if (!focusState.isFocused) {
+                                val wasFocused = watchdogTimeoutFocused
+                                watchdogTimeoutFocused = focusState.isFocused
+                                if (wasFocused && !focusState.isFocused && !settings.init) {
                                     val normalized = watchdogTimeout.toIntOrNull()
                                         ?.coerceAtLeast(0)
                                         ?: settings.streamIdleTimeoutSeconds
                                     watchdogTimeout = normalized.toString()
-                                    vm.updateSettings { current ->
-                                        if (current.streamIdleTimeoutSeconds == normalized) {
-                                            current
-                                        } else {
+                                    if (normalized != settings.streamIdleTimeoutSeconds) {
+                                        vm.updateSettings { current ->
                                             current.copy(streamIdleTimeoutSeconds = normalized)
                                         }
                                     }
